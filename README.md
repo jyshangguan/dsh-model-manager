@@ -14,7 +14,10 @@ exactly as plan mode does. Since 0.6.0 it ships one skill of its own: **`/autopl
 tiers into a workflow — the plan is designed by a `plan:`-labelled fork on the planning model, and
 the main model implements the returned plan immediately, without stopping for approval. Since 0.6.1
 it also follows DSH 0.2's model-selection contract: a route is assigned with `agent.model.select()`
-before the step is prepared, instead of being rewritten at request time (which 0.2 aborts).
+before the step is prepared, instead of being rewritten at request time (which 0.2 aborts). Since
+0.7.0 it registers its first real slash command: **`/readimage`** puts one message — and the images
+attached to it — on the `vision` tier for that turn alone, then hands the session back to whatever
+routing was in force.
 
 ## What it is
 
@@ -44,7 +47,10 @@ the intent arrived as a `/grilling` gesture in user text, as the harness's skill
 the model's own `skill` tool call — and it is read from a durable session projection, so it
 survives a restart, a resume and a fork. 0.6.0 adds a second, complementary skill: `/autoplan`
 plans on the planning tier and implements on `main` in the same turn, with no approval gate in
-between — the label-driven tiers become a workflow instead of a setting. It is still deliberately
+between — the label-driven tiers become a workflow instead of a setting. 0.7.0 adds the first
+trigger that is a real slash command: `/readimage`, registered through the harness's `commands`
+service, puts the one message that carries it — image attachments included — on the `vision` tier,
+and only for that turn. It is still deliberately
 small: one ESM host file, one config schema, one bundled skill body, and one hand-written client
 file that contributes a configuration card to the Plugins page. There is no build step for either
 half.
@@ -709,6 +715,90 @@ an `Autoplan skill: registered` / `not registered (…)` line so you can tell wh
 Registering the skill is not routing: it happens even with `enabled: false`, where only the model
 switch stops.
 
+### The `/readimage` command
+
+`/readimage` puts **one message** on the `vision` tier — the 图像识别 role — and only that message's
+turn. It is the plugin's first **real slash command**: registered through the harness's `commands`
+service, the same service `/plan` and `/compact` come from, declaring
+`input: { hint: 'question about the attached image(s)', attachments: true }`, so it appears in the
+composer's command autocomplete and can carry attachments. Registration needs only a composition
+with a `commands` service and is independent of the model catalog; like the `/autoplan` skill, it is
+not routing, so it happens even with `enabled: false`. The refusals live in the handler: with the
+manager disabled, or with the vision role resolving to no models, the command returns a clear error
+result instead of forwarding anything.
+
+**Why a command and not a plain gesture.** On DSH 0.2.x the harness rejects image attachments at
+prompt admission with `MODEL_DOES_NOT_SUPPORT_IMAGES` when the currently selected model declares
+text-only input — *before* any plugin routing hook runs. A `/readimage` gesture typed as ordinary
+text could therefore never carry an image past that gate while a text-only model is selected: the
+message is refused before the manager could route it to a model that accepts images. The command
+path admits attachments without the gate. The handler then forwards the original line — the
+`/readimage` token included — plus the admitted image/file blocks as an ordinary user message
+through `agent.followup()`, which queues a normal turn. That turn is routed by the same seams as any
+other message; the token in the forwarded text is what names the intent. Bare `/readimage` with no
+text and no attachments returns a usage error; bare `/readimage` with attachments forwards the token
+plus the images.
+
+**One turn, not one session.** This is the opposite of a [planning skill](#planning-skills): a skill
+escalates the session for the rest of its life because its instructions stay in context, while
+`/readimage` is per-message intent — the image is in *this* message, and the next message is ordinary
+work again. The override is keyed to the **turn number** at the `agent/inbox/claimed` boundary — the
+same seam where the 0.2.x selection reads the planning-skill gesture (see
+[Switching models on DSH 0.2.x](#switching-models-on-dsh-02x)) — and maintained by `agent/pre-step`:
+
+- Every step of the commanded turn runs on `vision`, tool-loop steps included, so the model that
+  sees the image keeps working with it.
+- The next turn that claims a message without the gesture returns to normal routing: `main`, or
+  `planning` when plan mode or a planning skill is in force.
+- A mid-turn steering message without the gesture does **not** cancel the override — it belongs to
+  the same turn.
+- The override is process-live only. Nothing is folded into the durable log, so after a restart the
+  next message routes normally; only a fresh gesture commands a fresh turn.
+- Subagent sessions are unaffected: a child's routing stays label-driven.
+
+A short session:
+
+```text
+you: /readimage what does this dashboard show?        [screenshot attached]
+     → the whole turn runs on the vision role, tool-loop steps included
+you: now fix the chart colours
+     → back on main (or planning, if plan mode or a planning skill is in force)
+```
+
+**Precedence.** For its turn, `/readimage` outranks plan mode *and* planning skills
+(`grilling` / `grill-me`): it is the most recent explicit instruction, and it names the tier for
+exactly one message. Plan-mode tool restrictions still apply — they are composition-level, and only
+the model changes. After the commanded turn the session returns to whatever state it was in: plan
+mode, an active planning skill, or `main`.
+
+**A hand-picked composer model yields for the turn, then comes back.** Under `hybrid` a model you
+picked in the composer normally wins (see [`main` and the composer's model
+picker](#main-and-the-composers-model-picker)). `/readimage` is an explicit, newer user instruction,
+so it forces the vision route even over that pick — for the one turn. The pick is remembered, and
+when the override ends the manager selects it back, so `hybrid` keeps respecting it on every later
+turn. If you pick a *different* model in the composer after the commanded turn, that newer pick
+wins over the remembered one — the restore hands back your latest choice, never a stale memory. On
+the legacy DSH 0.1.x request-rewrite path nothing is durably selected in the first place, so
+the pick survives automatically.
+
+**Failover and diagnostics.** The commanded turn's role is recorded as `vision`, so in-step failover
+walks the vision role's own chain — and the [image-capability warning](#vision-image-capability-check)
+about text-only models in that chain still applies. The turn resolves the vision role the same way
+any vision request does, including the [vision → execution fallback](#the-vision--execution-fallback)
+when `vision` is empty. `model_manager(action: "report")` names the trigger `command:readimage` for
+top-level turns routed this way, and `model_manager(action: "routes")` prints a line describing the
+command — or saying it is disabled.
+
+**The gesture works in plain text too.** The same word-boundary grammar that recognizes skill
+gestures recognizes `/readimage` anywhere in a direct user message, so a text-only message carrying
+the token routes to vision even when the command path was not used. Images still require the command
+path: the admission gate above refuses them on the ordinary prompt path while a text-only model is
+selected. The system-prompt cheat sheet gains one line telling the agent that you can type
+`/readimage` to put one message on the vision tier.
+
+The command name is configurable — `strategy.readImageCommand`, default `'readimage'`; an explicit
+`''` disables both the command and the gesture. See [Configuration](#configuration).
+
 ### Switching models on DSH 0.2.x
 
 DSH 0.2 moved model selection out of the request waterfall. The loop reads
@@ -979,6 +1069,7 @@ Complete key set, with the schema defaults shown in comments:
       # visionKeywords: omitted = the 20 built-ins; any list you write replaces them
       # planningKeywords: omitted = the 24 built-ins; [] DISABLES that classifier
       # planningSkills: omitted = ['grill-me', 'grilling']; [] DISABLES the trigger
+      readImageCommand: readimage  # default: readimage; '' DISABLES the command and the text gesture
       historyLimit: 300       # default: 300; any positive value floors to at least 1
       autoDelegate: balanced  # default: balanced; "off" | "balanced" | "eager" — the delegation policy
     update:                   # 0.3.0 — automatic update check
@@ -1027,6 +1118,15 @@ Behaviours of `readConfig` worth knowing:
   including one that normalizes down to empty, which is the disabled state. Membership is checked
   against the live config on every request, so adding a skill and setting `[]` both take effect on
   the next request with no restart.
+- `strategy.readImageCommand` is one command name, not a list: omitting the key uses `'readimage'`,
+  and an explicit `''` disables the feature entirely — no command is registered and no gesture is
+  recognized. The name is trimmed and lowercased and must be kebab-case **starting with a letter**
+  (`[a-z][a-z0-9]*(-[a-z0-9]+)*`) — kebab-case because the `/name` gesture scanner requires it, a
+  leading letter because the command registry's own `COMMAND_NAME` does — so a name failing either
+  could never be invoked as a command; an invalid name logs a warning and disables the feature
+  instead of failing registration at boot. A Settings save re-registers
+  the command under the new name immediately. See [The `/readimage`
+  command](#the-readimage-command).
 - `historyLimit` accepts any positive number, floored to an integer and raised to a
   minimum of 1, so a fractional value cannot floor to 0 and silently disable usage
   tracking. `0`, a negative number, a non-number or an absent key all mean 300.
@@ -1454,7 +1554,8 @@ planning tier is missing it says so, so a `plan:` label is never a silent no-op.
 `planningSkills` is non-empty **and** the planning role has models, the same section adds one
 line saying that a top-level session which invoked one of those skills runs on the planning tier,
 like plan mode; with no models behind the tier it stays quiet rather than advertising a trigger
-that routes nowhere.
+that routes nowhere. One further line tells the agent that the user can type `/readimage` to put a
+single message on the vision tier (see [The `/readimage` command](#the-readimage-command)).
 
 ## How it stays safe
 
@@ -1549,8 +1650,9 @@ degrades to a notice or a log line.
 npm test
 ```
 
-Runs thirteen suites in child processes and aggregates the result — **1019 assertions** at the time
-of writing. Each suite also runs on its own: `node test/<name>.test.mjs`.
+Runs the suites in child processes and aggregates the result — **1198 assertions** across
+**14 suites** at the time of writing. Each suite also runs on
+its own: `node test/<name>.test.mjs`.
 
 | Suite | Assertions | What it pins |
 | --- | --- | --- |
@@ -1566,8 +1668,9 @@ of writing. Each suite also runs on its own: `node test/<name>.test.mjs`.
 | `explicit-selection.test.mjs` | 25 | The rule that `main` yields to a hand-picked session model, and nothing else does: respected under `hybrid`, still applied under `managed`, untouched by a respected call in the round-robin rotation, and falling back to the old rewriting behaviour when the projection service is absent, when `stateOf` throws, or when the key was never registered. A disabled manager is checked too. Plus the `Top-level agents` report table: the hand-picked versus default-driven verdict, no orphaned subagent header when no subagent exists, a row that outlives its agent degrading to `unknown, agent no longer live`, and — read back out of the renderer's own source — proof that the reason column is still padded past the longest reason string it can print. |
 | `autoplan-skill.test.mjs` | 42 | New in 0.6.0. The bundled `/autoplan` skill: the pure frontmatter parser (`parseSkillMarkdown`) accepting exactly a well-formed SKILL.md — CRLF, edge-trimming, a `---` line inside the body preserved, a `name:` line in the body not mistaken for frontmatter — and returning `undefined` for a missing/unclosed fence, an empty body, an empty description, an invalid name, and every hostile input without throwing; the shipped definition satisfying the runtime contract `dsh-skill` validates on `get()` (kebab name, non-empty description/content, both invocation flags, a string source) and its body carrying the load-bearing instructions (the `plan:`-labelled `subagent_fork`, the no-approval rule, the plan-mode boundary, the `subagent` fallback, the main-tier implementation phase) so it cannot be silently gutted; registration through a mock skills service — exactly once, the shipped definition, an info log naming the skill — and every degradation: a throwing `register()` and a composition with no skills service both leave `apply()` working with a warning, and `routes()` distinguishing registered from not; registration independent of `config.enabled`; and the routing invariant that `/autoplan` is not a planning skill — a top-level session that invoked it stays on the `main` tier, with `/grilling` as the escalating control. The packaging suite additionally pins that `skills/` is in `files` and the body ships. |
 | `planning-skills.test.mjs` | 100 | New in 0.5.0. The skill → top-level `planning` escalation, in eight blocks: the pure event fold `skillNamesOfEvent` over all three records — the `skill-invocation` injection, the `/name` gesture in direct user text, and a model's `skill` `tool/call` with JSON arguments — including the gesture-boundary rules, hostile payloads that record nothing and never throw, and the grammar pinned **byte-identical against the real `dsh-tool-skill`** when a DSH install resolves; `planningSkills` configuration (absent → `grill-me`/`grilling`, explicit `[]` honoured, lowercasing/trimming/de-duplication, invalid names dropped, volatile refs unwrapped, no unknown-key warning either way, and the schema union accepting an array / rejecting anything else); the `modelManagerPlanningSkill` projection (key, `stateVersion`, `init`, folding all three event shapes, mixed-case canonicalization, same-reference returns that suppress republishing, `.parse` rejecting junk); the **live** `agent/pre-step` signal — registered prepended, routing the FIRST request of a gesture step, stickiness across later turns, non-listed skills left on `main`, `[]` disabling it, the enter/reject decision returned by identity, a dozen hostile payloads, a subagent never escalated, `agent/disposed` dropping the live signal, a volatile reload of `[]` applying to the next request, and the info notice firing once per switch; the **durable** signal (a resumed session routing planning from a logged invocation, gesture, or model tool call, a durable name inert under `[]`, and no throw when the projection service is absent); plan mode keeping its own behaviour and owning the trigger when both apply; an explicit composer pick still winning the route while the row records role `planning`; and both diagnostic surfaces — the `Planning skills:` line in `routes` and the `Planning skill trigger:` line in `report`, each in its enabled and disabled form. |
-
 | `model-select.test.mjs` | 26 | New in 0.6.1. DSH 0.2's selection contract: the pure helpers (`sameSelection`, `planningSkillInMessages`, `selectionModelOf`); a claimed user message selects the role's route before the step is prepared — plain prompt → `main`, `/grilling` → `planning`, `/autoplan` → `main`, plan mode → `planning`, round-robin committing only on an applied selection, and a hand-picked composer model respected under `hybrid` while `managed` overrides it; the manager's own selection is not mistaken for a hand-picked one on the next turn; `agent/request` returns the step's fixed route untouched (the 0.2 crash path); `agent/pre-step` corrects the next step; failover selects the next model and does not retry the fixed step; and a 0.1.x agent without a selection surface keeps request-time rewriting. |
+| `readimage.test.mjs` | 179 | New in 0.7.0. The `/readimage` command: the pure gesture helper `readImageGestureInMessages` (word-boundary recognition in direct user text, pinned against the real `dsh-tool-skill` grammar when a DSH install resolves) and `normalizeReadImageCommand` (the default, an explicit `''`, trimming/lowercasing, an invalid name disabling the feature with a warning), command registration through the `commands` service — name/input/handler registration, volatile rename and disable re-arming, and the handler's forwarding (frozen user message with a fresh UUID, the `/readimage` token included, attachments preserved by identity) plus every refusal path (bare command, disabled manager, advisory mode, vision-unconfigured, no inbox, throwing followup, aborted signal), the turn-keyed override lifecycle through the real seam order claim → current → pre-step → request (whole-turn vision routing including tool-loop steps, mid-turn steering not cancelling it, the next plain turn returning to normal routing, consecutive gestures), composer-pick force-then-restore — including the corner cases that the restore must hand back the user's LATEST pick (a newer composer pick made after or between commanded turns is kept, never clobbered by the stale memory) and that `main` does not eat the restored pick — precedence over plan mode and planning skills for the commanded turn only, subagent sessions never binding the override while their label routing is untouched, the legacy 0.1.x rewrite path with the explicit-selection bypass for that one turn, both diagnostic surfaces, the cheat sheet never advertising the command while disabled or advisory, and `agent/disposed` clean rebind. |
+
 The suites are plain Node scripts — no test framework, and no dependency beyond Node itself.
 
 Two of them optionally pin their expectations against the **real** harness internals rather
@@ -1612,6 +1715,16 @@ outside the repository.
   routes the planning fork, and the top-level session stays on `main` because `autoplan` is not in
   `planningSkills`. A project-level skill file of the same name overrides the bundled body
   entirely (see the override note above).
+- **The `/readimage` override is process-live.** It is per-message intent, not durable session
+  state: nothing is folded into the log, so a restart loses an in-flight commanded turn's routing
+  and the next message routes normally. Type the gesture again to command a new turn.
+- **Images need the command path on a text-only current model.** The plain-text gesture routes
+  text-only messages, but it cannot carry attachments past the admission gate: on DSH 0.2.x with a
+  text-only model selected, the harness refuses the images with `MODEL_DOES_NOT_SUPPORT_IMAGES`
+  before any routing hook runs. Only the registered command admits them.
+- **The command needs a `commands` service in the composition.** Older harnesses without one
+  register no command, and the feature degrades to gesture-only routing for text messages — images
+  then have no path at all while a text-only model is selected.
 - **`hybrid` compares routes by value.** A child that deliberately names the same route as
   the parent's effective route is indistinguishable from one that inherited it, and will
   be rewritten to the role route.
