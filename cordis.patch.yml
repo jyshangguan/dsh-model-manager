@@ -48,6 +48,21 @@
           # planningSkills:
           #   - grill-me
           #   - grilling
+          # Read-image command (0.7.0): the turn carrying `/readimage` runs on
+          # the vision role — one turn only, then the next message routes
+          # normally again. Registered as a real command with attachment
+          # support, so images pass admission even while a text-only model is
+          # selected. Omitting the key uses the built-in 'readimage'; an
+          # explicit '' disables the command and the gesture scan.
+          # readImageCommand: readimage
+          # Quick-task command (0.7.1): the turn carrying `/quicktask` runs on
+          # the execution role — the same one-turn contract, pointed at the
+          # cheap end: a simple task or quick question that does not deserve
+          # the main model. Text only (the executor refuses attachments for
+          # it; images belong to /readimage), and the next message routes
+          # normally again. Omitting the key uses the built-in 'quicktask';
+          # an explicit '' disables the command and the gesture scan.
+          # quickTaskCommand: quicktask
           # Auto-delegation policy (0.3.0): off | balanced | eager.
           # Adds a system-prompt section telling the top-level agent to plan
           # and dispatch subagents instead of doing everything itself.

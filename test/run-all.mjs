@@ -31,6 +31,9 @@ const SUITES = [
   ['autoplan-skill', 'autoplan-skill.test.mjs', 'the bundled /autoplan skill: parser, registration, degradation, and the main-tier invariant'],
 
   ['model-select', 'model-select.test.mjs', 'DSH 0.2.x model selection: turn-boundary select, observe-only request, failover downgrade'],
+  ['readimage', 'readimage.test.mjs', 'one-turn vision command: gesture, forwarding, override lifecycle, pick restore'],
+  ['quicktask', 'quicktask.test.mjs', 'one-turn execution command: text-only forwarding, override lifecycle, command precedence, name collisions'],
+  ['pin-command', 'pin-command.test.mjs', 'message @model role pins × one-turn commands: pinned role routing, failover suppression, clear, 0.1.x, composer non-veto'],
 ];
 
 const run = (file) => new Promise((resolve) => {
