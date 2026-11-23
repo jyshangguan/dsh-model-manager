@@ -30,6 +30,7 @@ const SUITES = [
 
   ['model-select', 'model-select.test.mjs', 'DSH 0.2.x model selection: turn-boundary select, observe-only request, failover downgrade'],
   ['readimage', 'readimage.test.mjs', 'one-turn vision command: gesture, forwarding, override lifecycle, pick restore'],
+  ['quicktask', 'quicktask.test.mjs', 'one-turn execution command: text-only forwarding, override lifecycle, command precedence, name collisions'],
 ];
 
 const run = (file) => new Promise((resolve) => {

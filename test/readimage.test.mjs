@@ -433,7 +433,9 @@ console.log('\n--- C. command registration and the forwarding handler ---');
   check('C4  the command exposes a handler function', typeof def?.handler === 'function');
   check('C5  the command carries a non-empty description',
     typeof def?.description === 'string' && def.description.trim() !== '');
-  check('C6  exactly one command is registered', h.commands.length === 1, `${h.commands.length} registrations`);
+  check('C6  exactly one live command is named "readimage" (the /quicktask sibling registers too, 0.7.1)',
+    h.commands.filter((entry) => entry.definition.name === 'readimage' && !entry.disposed).length === 1,
+    `${h.commands.length} registrations: ${h.commands.map((entry) => entry.definition.name).join(',')}`);
 }
 
 {
@@ -468,6 +470,9 @@ console.log('\n--- C. command registration and the forwarding handler ---');
   const bare = h.command('readimage').handler({ agent: a, rawInput: '   ', attachments: [] });
   check('C17 a whitespace-only bare command with no attachments is a usage error',
     bare?.kind === 'error' && typeof bare.text === 'string' && bare.text.includes('usage:'), JSON.stringify(bare));
+  eq('C17b the usage error keeps the exact 0.7.0 wording',
+    bare?.text,
+    'usage: /readimage <question> — attach the image(s) to read; the message runs on the vision model for one turn');
   check('C18 the usage error forwards nothing', a.forwarded.length === 0);
   const withImage = h.command('readimage').handler({ agent: a, rawInput: '', attachments: [IMG] });
   eq('C19 a bare command WITH an attachment succeeds', withImage, { kind: 'success' });
@@ -548,7 +553,9 @@ console.log('\n--- D. volatile reload re-arms the command ---');
   raw.strategy.readImageCommand = '';
   h.emit('loader/volatile-update');
   check('D7  the disabling save disposes the registration', h.commands[0]?.disposed === true);
-  check('D8  no new registration is armed', h.commands.length === 1, `${h.commands.length} registrations`);
+  check('D8  no live registration remains under the disabled name',
+    h.command('readimage') === undefined,
+    h.commands.map((entry) => `${entry.definition.name}${entry.disposed ? '(disposed)' : ''}`).join(','));
   const a = h.add(modelAgent('d9'));
   h.claim(a, userText('/readimage look'), 1);
   routeEq('D9  the gesture is inert once the command is disabled', a.current, MAIN);

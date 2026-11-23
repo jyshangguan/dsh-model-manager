@@ -17,7 +17,9 @@ it also follows DSH 0.2's model-selection contract: a route is assigned with `ag
 before the step is prepared, instead of being rewritten at request time (which 0.2 aborts). Since
 0.7.0 it registers its first real slash command: **`/readimage`** puts one message — and the images
 attached to it — on the `vision` tier for that turn alone, then hands the session back to whatever
-routing was in force.
+routing was in force. Since 0.7.1 the same one-turn contract has a cheap end: **`/quicktask`** puts
+one text message on the `execution` tier for that turn alone — the simple task or quick question
+that does not deserve the main model.
 
 ## What it is
 
@@ -50,7 +52,9 @@ plans on the planning tier and implements on `main` in the same turn, with no ap
 between — the label-driven tiers become a workflow instead of a setting. 0.7.0 adds the first
 trigger that is a real slash command: `/readimage`, registered through the harness's `commands`
 service, puts the one message that carries it — image attachments included — on the `vision` tier,
-and only for that turn. It is still deliberately
+and only for that turn. 0.7.1 generalises that machinery into a family of one-turn commands and
+adds its second member: `/quicktask` runs the one text message that carries it on the `execution`
+tier, and only for that turn — the cheap end of the same contract. It is still deliberately
 small: one ESM host file, one config schema, one bundled skill body, and one hand-written client
 file that contributes a configuration card to the Plugins page. There is no build step for either
 half.
@@ -799,6 +803,63 @@ selected. The system-prompt cheat sheet gains one line telling the agent that yo
 The command name is configurable — `strategy.readImageCommand`, default `'readimage'`; an explicit
 `''` disables both the command and the gesture. See [Configuration](#configuration).
 
+### The `/quicktask` command
+
+`/quicktask` puts **one text message** on the `execution` tier — the 执行 role, the one that serves
+delegated implementation work — and only that message's turn. It is 0.7.1's second one-turn
+command: the same machinery `/readimage` introduced in 0.7.0, pointed at the cheap end of the
+tier list instead of the vision end. The use case is the request that does not deserve your main
+model — "rename this variable", "what does this error mean", "list the failing tests" — typed
+from a session that is otherwise riding an expensive composer pick:
+
+```text
+you: /quicktask what does this ESLint error mean?
+     → the whole turn runs on the execution role, tool-loop steps included
+you: now refactor the module properly
+     → back on main (or planning, if plan mode or a planning skill is in force)
+```
+
+Everything about the [one-turn contract](#the-readimage-command) carries over unchanged — the
+turn-keyed override, the precedence over plan mode and planning skills for that turn only, the
+force-then-restore of a hand-picked composer model, the process-live scope, the unaffected
+subagent sessions, and the plain-text gesture recognition (the token `/quicktask` anywhere in a
+direct user message routes the same way the command does). What differs:
+
+- **Text only, on purpose.** The registration declares no attachment support, and the harness's
+  command executor refuses an invocation carrying attachments before dispatch. An image belongs
+  to `/readimage`; a quick turn must never land on an execution model that cannot read it. The
+  handler defends the same contract defensively: if attachments ever reach it anyway, it returns
+  an error instead of forwarding.
+- **No admission gate to bypass.** `/readimage` needs the command path because the ordinary
+  prompt path refuses images while a text-only model is selected. `/quicktask` forwards plain
+  text, so the command registration is mostly convenience — palette discoverability, the hint,
+  the description — and a plain-text `/quicktask` gesture routes identically without it.
+- **Failover walks the execution chain.** The commanded turn's role is recorded as `execution`,
+  so in-step failover walks the execution role's own list — with your quick-task model first.
+  The turn resolves the role the same way delegated implementation work does; there is no
+  fallback below `execution` (it *is* the fallback). And a command whose role resolves to no
+  models is inert everywhere: the handler refuses, the cheat sheet stays quiet, and the
+  plain-text gesture does not bind either — so the report never claims a turn "ran on" a role
+  nothing was selected for.
+- **Two commands, one message.** A message carrying both `/readimage` and `/quicktask` tokens
+  binds `/readimage`: the image is physically in the message and only a vision-capable model can
+  serve it, while a quick turn is a cost preference you can re-issue on the next message. A
+  `/readimage` turn chaining straight into a `/quicktask` turn switches roles cleanly, and a
+  later plain turn restores the composer pick remembered before the first commanded turn.
+- **Both commands must keep their own names.** The registry does not refuse a duplicate command
+  name (a second registration would shadow the first), so the manager resolves a config that
+  points both commands at one name itself: the earlier command in its scan order keeps the name
+  and the later one is skipped with a warning.
+
+Diagnostics mirror the read-image ones: `model_manager(action: "report")` names the trigger
+`command:quicktask` and prints a `Quick-task command:` block for sessions whose last turn was
+commanded, and `model_manager(action: "routes")` prints a line describing the command — or
+saying it is disabled or not registered. The system-prompt cheat sheet gains one line telling
+the agent that you can type `/quicktask` to run one message on the execution tier.
+
+The command name is configurable — `strategy.quickTaskCommand`, default `'quicktask'`; an
+explicit `''` disables both the command and the gesture. See [Configuration](#configuration).
+
 ### Switching models on DSH 0.2.x
 
 DSH 0.2 moved model selection out of the request waterfall. The loop reads
@@ -1070,6 +1131,7 @@ Complete key set, with the schema defaults shown in comments:
       # planningKeywords: omitted = the 24 built-ins; [] DISABLES that classifier
       # planningSkills: omitted = ['grill-me', 'grilling']; [] DISABLES the trigger
       readImageCommand: readimage  # default: readimage; '' DISABLES the command and the text gesture
+      quickTaskCommand: quicktask  # default: quicktask; '' DISABLES the command and the text gesture
       historyLimit: 300       # default: 300; any positive value floors to at least 1
       autoDelegate: balanced  # default: balanced; "off" | "balanced" | "eager" — the delegation policy
     update:                   # 0.3.0 — automatic update check
@@ -1127,6 +1189,12 @@ Behaviours of `readConfig` worth knowing:
   instead of failing registration at boot. A Settings save re-registers
   the command under the new name immediately. See [The `/readimage`
   command](#the-readimage-command).
+- `strategy.quickTaskCommand` (0.7.1) follows exactly the same grammar and disable semantics for
+  the quick-task command — omitted means `'quicktask'`, `''` disables it, an invalid name warns
+  and disables — and one further rule: if both command names resolve to the same string, the
+  earlier command (read-image) keeps the name and the quick-task command is skipped with a
+  warning, because the registry would otherwise only shadow one of them. See [The `/quicktask`
+  command](#the-quicktask-command).
 - `historyLimit` accepts any positive number, floored to an integer and raised to a
   minimum of 1, so a fractional value cannot floor to 0 and silently disable usage
   tracking. `0`, a negative number, a non-number or an absent key all mean 300.
@@ -1555,7 +1623,10 @@ planning tier is missing it says so, so a `plan:` label is never a silent no-op.
 line saying that a top-level session which invoked one of those skills runs on the planning tier,
 like plan mode; with no models behind the tier it stays quiet rather than advertising a trigger
 that routes nowhere. One further line tells the agent that the user can type `/readimage` to put a
-single message on the vision tier (see [The `/readimage` command](#the-readimage-command)).
+single message on the vision tier (see [The `/readimage` command](#the-readimage-command)), and
+one more that the user can type `/quicktask` to run a single message on the execution tier
+(see [The `/quicktask` command](#the-quicktask-command)) — each line only while its command is
+enabled, the manager is neither disabled nor advisory, and the tier actually has models.
 
 ## How it stays safe
 
@@ -1637,7 +1708,10 @@ degrades to a notice or a log line.
   `readConfig`, `applyRoute`, `effectiveRouteOf`, `parseVersion`, `compareVersions`,
   `installedVersion`, `profileHint`, `delegationPolicyText`, `skillNamesOfEvent` — the skill
   fold's whole recognizer, so the gesture, injection and `tool/call` paths are testable without
-  a session — and the three default lists (vision keywords, planning keywords, planning skills).
+  a session — the gesture scanner `commandGestureInMessages` with its 0.7.0 alias
+  `readImageGestureInMessages`, both command-name normalizers, and the default lists and
+  command names (vision keywords, planning keywords, planning skills, read-image and
+  quick-task).
 - **It does not touch the subagent allow-list row**, precisely to avoid the duplicate
   loader entry id that would abort startup.
 - **The `model_manager` tool is read-only.** Its description says so and the
@@ -1650,8 +1724,8 @@ degrades to a notice or a log line.
 npm test
 ```
 
-Runs the suites in child processes and aggregates the result — **1198 assertions** across
-**14 suites** at the time of writing. Each suite also runs on
+Runs the suites in child processes and aggregates the result — **1382 assertions** across
+**15 suites** at the time of writing. Each suite also runs on
 its own: `node test/<name>.test.mjs`.
 
 | Suite | Assertions | What it pins |
@@ -1669,7 +1743,8 @@ its own: `node test/<name>.test.mjs`.
 | `autoplan-skill.test.mjs` | 42 | New in 0.6.0. The bundled `/autoplan` skill: the pure frontmatter parser (`parseSkillMarkdown`) accepting exactly a well-formed SKILL.md — CRLF, edge-trimming, a `---` line inside the body preserved, a `name:` line in the body not mistaken for frontmatter — and returning `undefined` for a missing/unclosed fence, an empty body, an empty description, an invalid name, and every hostile input without throwing; the shipped definition satisfying the runtime contract `dsh-skill` validates on `get()` (kebab name, non-empty description/content, both invocation flags, a string source) and its body carrying the load-bearing instructions (the `plan:`-labelled `subagent_fork`, the no-approval rule, the plan-mode boundary, the `subagent` fallback, the main-tier implementation phase) so it cannot be silently gutted; registration through a mock skills service — exactly once, the shipped definition, an info log naming the skill — and every degradation: a throwing `register()` and a composition with no skills service both leave `apply()` working with a warning, and `routes()` distinguishing registered from not; registration independent of `config.enabled`; and the routing invariant that `/autoplan` is not a planning skill — a top-level session that invoked it stays on the `main` tier, with `/grilling` as the escalating control. The packaging suite additionally pins that `skills/` is in `files` and the body ships. |
 | `planning-skills.test.mjs` | 100 | New in 0.5.0. The skill → top-level `planning` escalation, in eight blocks: the pure event fold `skillNamesOfEvent` over all three records — the `skill-invocation` injection, the `/name` gesture in direct user text, and a model's `skill` `tool/call` with JSON arguments — including the gesture-boundary rules, hostile payloads that record nothing and never throw, and the grammar pinned **byte-identical against the real `dsh-tool-skill`** when a DSH install resolves; `planningSkills` configuration (absent → `grill-me`/`grilling`, explicit `[]` honoured, lowercasing/trimming/de-duplication, invalid names dropped, volatile refs unwrapped, no unknown-key warning either way, and the schema union accepting an array / rejecting anything else); the `modelManagerPlanningSkill` projection (key, `stateVersion`, `init`, folding all three event shapes, mixed-case canonicalization, same-reference returns that suppress republishing, `.parse` rejecting junk); the **live** `agent/pre-step` signal — registered prepended, routing the FIRST request of a gesture step, stickiness across later turns, non-listed skills left on `main`, `[]` disabling it, the enter/reject decision returned by identity, a dozen hostile payloads, a subagent never escalated, `agent/disposed` dropping the live signal, a volatile reload of `[]` applying to the next request, and the info notice firing once per switch; the **durable** signal (a resumed session routing planning from a logged invocation, gesture, or model tool call, a durable name inert under `[]`, and no throw when the projection service is absent); plan mode keeping its own behaviour and owning the trigger when both apply; an explicit composer pick still winning the route while the row records role `planning`; and both diagnostic surfaces — the `Planning skills:` line in `routes` and the `Planning skill trigger:` line in `report`, each in its enabled and disabled form. |
 | `model-select.test.mjs` | 26 | New in 0.6.1. DSH 0.2's selection contract: the pure helpers (`sameSelection`, `planningSkillInMessages`, `selectionModelOf`); a claimed user message selects the role's route before the step is prepared — plain prompt → `main`, `/grilling` → `planning`, `/autoplan` → `main`, plan mode → `planning`, round-robin committing only on an applied selection, and a hand-picked composer model respected under `hybrid` while `managed` overrides it; the manager's own selection is not mistaken for a hand-picked one on the next turn; `agent/request` returns the step's fixed route untouched (the 0.2 crash path); `agent/pre-step` corrects the next step; failover selects the next model and does not retry the fixed step; and a 0.1.x agent without a selection surface keeps request-time rewriting. |
-| `readimage.test.mjs` | 179 | New in 0.7.0. The `/readimage` command: the pure gesture helper `readImageGestureInMessages` (word-boundary recognition in direct user text, pinned against the real `dsh-tool-skill` grammar when a DSH install resolves) and `normalizeReadImageCommand` (the default, an explicit `''`, trimming/lowercasing, an invalid name disabling the feature with a warning), command registration through the `commands` service — name/input/handler registration, volatile rename and disable re-arming, and the handler's forwarding (frozen user message with a fresh UUID, the `/readimage` token included, attachments preserved by identity) plus every refusal path (bare command, disabled manager, advisory mode, vision-unconfigured, no inbox, throwing followup, aborted signal), the turn-keyed override lifecycle through the real seam order claim → current → pre-step → request (whole-turn vision routing including tool-loop steps, mid-turn steering not cancelling it, the next plain turn returning to normal routing, consecutive gestures), composer-pick force-then-restore — including the corner cases that the restore must hand back the user's LATEST pick (a newer composer pick made after or between commanded turns is kept, never clobbered by the stale memory) and that `main` does not eat the restored pick — precedence over plan mode and planning skills for the commanded turn only, subagent sessions never binding the override while their label routing is untouched, the legacy 0.1.x rewrite path with the explicit-selection bypass for that one turn, both diagnostic surfaces, the cheat sheet never advertising the command while disabled or advisory, and `agent/disposed` clean rebind. |
+| `readimage.test.mjs` | 180 | New in 0.7.0. The `/readimage` command: the pure gesture helper `readImageGestureInMessages` (word-boundary recognition in direct user text, pinned against the real `dsh-tool-skill` grammar when a DSH install resolves) and `normalizeReadImageCommand` (the default, an explicit `''`, trimming/lowercasing, an invalid name disabling the feature with a warning), command registration through the `commands` service — name/input/handler registration, volatile rename and disable re-arming, and the handler's forwarding (frozen user message with a fresh UUID, the `/readimage` token included, attachments preserved by identity) plus every refusal path (bare command, disabled manager, advisory mode, vision-unconfigured, no inbox, throwing followup, aborted signal), the turn-keyed override lifecycle through the real seam order claim → current → pre-step → request (whole-turn vision routing including tool-loop steps, mid-turn steering not cancelling it, the next plain turn returning to normal routing, consecutive gestures), composer-pick force-then-restore — including the corner cases that the restore must hand back the user's LATEST pick (a newer composer pick made after or between commanded turns is kept, never clobbered by the stale memory) and that `main` does not eat the restored pick — precedence over plan mode and planning skills for the commanded turn only, subagent sessions never binding the override while their label routing is untouched, the legacy 0.1.x rewrite path with the explicit-selection bypass for that one turn, both diagnostic surfaces, the cheat sheet never advertising the command while disabled or advisory, and `agent/disposed` clean rebind. Since 0.7.1 the suite also pins the exact 0.7.0 usage-error wording, so the shared handler cannot drift it. |
+| `quicktask.test.mjs` | 183 | New in 0.7.1. The `/quicktask` command, sharing the 0.7.0 turn-command machinery: `normalizeQuickTaskCommand` grammar (and the read-image normalizer staying intact through the shared core), the generic gesture scanner `commandGestureInMessages` with `readImageGestureInMessages` pinned as its alias export, command registration without attachment support and the handler's text-only contract (attachments refused defensively even though the executor refuses them first, exact usage wording pinned), every refusal path with execution-specific texts (disabled, advisory, execution-unconfigured, no inbox, throwing followup, aborted), volatile rename/disable/invalid re-arming with the read-image sibling untouched, the turn-keyed override lifecycle on the execution role (whole-turn routing, mid-turn steering, consecutive gestures, non-integer turns never binding), the quick-task-specific corners — a both-gesture message binding read-image, a `/readimage` turn chaining into a `/quicktask` turn with the original pick restored at the end, name collisions resolved first-wins in BOTH directions (with `routes` naming the collision rather than a missing service, the warning firing once per colliding name rather than per save, and the gesture scan staying consistent with the registry), and the gesture staying inert while the execution tier is empty so the report never claims a turn it could not route — composer-pick force-then-restore (including the newer-pick rules), precedence over plan mode and planning skills, subagent label routing untouched, the legacy 0.1.x rewrite path recording `applied (quick-task command, one turn)`, both diagnostic surfaces (`Quick-task command:` blocks and routes lines, gated in every disabled/advisory/unconfigured form), and `agent/disposed` clean rebind. |
 
 The suites are plain Node scripts — no test framework, and no dependency beyond Node itself.
 
@@ -1715,16 +1790,18 @@ outside the repository.
   routes the planning fork, and the top-level session stays on `main` because `autoplan` is not in
   `planningSkills`. A project-level skill file of the same name overrides the bundled body
   entirely (see the override note above).
-- **The `/readimage` override is process-live.** It is per-message intent, not durable session
+- **The one-turn command overrides are process-live.** `/readimage` and `/quicktask` are
+  per-message intent, not durable session
   state: nothing is folded into the log, so a restart loses an in-flight commanded turn's routing
   and the next message routes normally. Type the gesture again to command a new turn.
 - **Images need the command path on a text-only current model.** The plain-text gesture routes
   text-only messages, but it cannot carry attachments past the admission gate: on DSH 0.2.x with a
   text-only model selected, the harness refuses the images with `MODEL_DOES_NOT_SUPPORT_IMAGES`
   before any routing hook runs. Only the registered command admits them.
-- **The command needs a `commands` service in the composition.** Older harnesses without one
-  register no command, and the feature degrades to gesture-only routing for text messages — images
-  then have no path at all while a text-only model is selected.
+- **The commands need a `commands` service in the composition.** Older harnesses without one
+  register no command, and both features degrade to gesture-only routing for text messages — images
+  then have no path at all while a text-only model is selected. `/quicktask` loses only the palette
+  entry; its plain-text gesture routes identically.
 - **`hybrid` compares routes by value.** A child that deliberately names the same route as
   the parent's effective route is indistinguishable from one that inherited it, and will
   be rewritten to the role route.
