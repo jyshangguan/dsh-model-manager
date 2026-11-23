@@ -71,7 +71,7 @@ const userText = (text) => ({ source: { kind: 'user' }, content: [{ type: 'text'
 /**
  * A DSH 0.2.x agent: `model.current()` answers the recorded selection or the
  * creation route; `model.select()` records one. `options` is the creation
- * route, which is how the manager tells a hand-picked model from the default.
+ * route, used as origin metadata rather than as a top-level routing veto.
  */
 const modelAgent = (id, opts = {}) => {
   const agent = {
@@ -208,12 +208,12 @@ console.log('--- B. turn/start selects before the first step (DSH 0.2.x) ---');
 }
 
 {
-  // A hand-picked composer model: the recorded selection differs from the
-  // creation route and was not written by the manager.
+  // A composer pick is only the current route, never a durable routing veto:
+  // without a direct @model message the configured main role takes over.
   const agent = modelAgent('b4', { current: { ...COMPOSER } });
   const h = harness(config(), { agent });
   h.claim(agent, userText('do the thing'));
-  eq('B4  hybrid respects a hand-picked session model', agent.selections, []);
+  eq('B4  hybrid automatic routing overrides a composer pick', agent.selections.at(-1), MAIN);
   eq('B5  the manager owns the planning override under managed mode',
     (() => {
       const owned = modelAgent('b5', { current: { ...COMPOSER } });

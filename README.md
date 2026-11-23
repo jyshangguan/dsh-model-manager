@@ -208,7 +208,7 @@ Only a restart picks it up. Remove the old name, install the new one, then resta
 
 | File | Purpose |
 | --- | --- |
-| `lib/index.js` | Host half: Cordis identity `model-manager`, exported `Config`, `apply`, the `agent/request` routing, the `agent/request-error` failover, the `agent/pre-step` planning-skill observer, the three session projections, and the `model_manager` tool. |
+| `lib/index.js` | Host half: Cordis identity `model-manager`, exported `Config`, `apply`, the `agent/request` routing, the `agent/request-error` failover, the `agent/pre-step` planning-skill observer, the four session projections, and the `model_manager` tool. |
 | `client.js` | Client half: the configuration card, contributed as a page in the Settings panel. |
 | `locale/en.json`, `locale/zh.json` | Display metadata only — the bundle's `title` and `description` in the plugin list. |
 | `cordis.patch.yml` | Bundle layer: inserts exactly one row, id `model-manager`. |
@@ -335,7 +335,7 @@ work (`grilling`, plus the `grill-me` alias that loads it). Invoking one counts 
 tier: the session is on `planning` **for the rest of the session**, because the skill's
 instructions stay in context and a grilling interview runs over many turns, not one. There is no
 exit gesture — start a new session, or set `planningSkills: []`, which is the off switch — and a
-model you hand-picked in the composer still wins under `hybrid`, the same way it does in plan mode.
+composer pick does not veto that role; a direct `@model` message directive can pin it instead.
 See [Planning skills](#planning-skills).
 
 A route is `{ provider, model, reasoningEffort? }`. The top-level `pick` is `first`
@@ -506,32 +506,68 @@ populates once the client-module boot manifest has been rebuilt.
 `hybrid` is what makes per-delegation choices work: pass nothing and the role decides;
 pass an explicit `provider`/`model` to the delegation tool and your choice survives.
 
-### `main` and the composer's model picker
+### `main`, the composer, and message-authored model pins
 
-These are two different mechanisms, and they used to collide: the composer writes the
-session's own route (`session.selectModel`), while the manager rewrote it at request time
-whenever `main` was configured — so the picker kept displaying a model that was never used.
+A composer selection is **not a routing lock**. Whenever the active role has an automatic
+route, that route applies whether the session is on the deployment default or on a model the
+person picked in the main UI. If the role has no route, the current/composer route remains the
+fallback. `managed` and `advisory` keep their existing meanings, and `enabled: false` still
+makes the whole manager observe-only.
 
-In `hybrid` the manager now backs off when you have actually chosen. The test is
-**durable, not a guess**: selecting a model in the composer appends a
-`model/selection` event to the session log — that event has exactly one append site in the
-whole install (`selectForNextRequest`) — and this plugin folds it into a
-`modelManagerSelection` session projection. A session with such an event keeps your pick and
-records `explicit session selection (respected)`; a session that never had one is running on
-the deployment default, which is the route `main` exists to replace.
+The way to dedicate a model is an explicit directive in the conversation, in Chinese or
+English:
 
-Three things follow from that. `managed` is unchanged — it means "the manager owns every
-route", including a session you picked by hand. A respected selection **does not consume the
-round-robin rotation**, because rotation commits only when a route is applied; the first
-request the manager does take over still gets the first model. And the choice survives a
-restart, a resume and a fork, because it is read from the log rather than remembered in
-process state.
+```text
+这个任务的主模型请使用@kimi-k3.1-pro来执行，理解模型用@glm-5.3-prime来执行
+Use @kimi-k3.1-pro as the main model and @glm-5.3-prime as the understanding model.
+Set the main model to @kimi-k3.1-pro and the planning model to @glm-5.3-prime.
+```
 
-One caveat worth knowing: **the composer's picker also overwrites the deployment default**
-(implementation note: `selectModel` calls `selectForNextRequest` *and*
-`agentDefaultModel.saveSelection` in the same action). Picking a model for one session
-therefore changes what brand-new sessions start on too, which is the harness's behaviour, not
-this plugin's.
+| Role | Accepted aliases (case-insensitive for English) |
+| --- | --- |
+| `main` | `主模型`, `主要模型`, `main model` |
+| `planning` | `理解模型`, `规划模型`, `规划与推理`, `推理模型`, `planning [model]`, `reasoning [model]`, `understanding model` |
+| `execution` | `执行模型`, `execution [model]` |
+| `vision` | `视觉模型`, `图像模型`, `图像识别模型`, `vision [model]`, `image model` |
+
+The grammar deliberately requires role + assignment context. Both role-first (`main model:
+@x`, `set the main model to @x`) and English mention-first (`use @x as the main model`) forms
+work. Fenced/inline code examples, non-user sources, negated assignments and ordinary `@file`
+references do not create pins. Only the top-level human's messages are authoritative: a
+model-authored delegation brief cannot create its own user-level pin. Children inherit the
+parent's active role pins, including a pin that overrides an explicitly delegated route.
+
+**Scope is the whole session.** A later message such as `请保持之前模型指定规则` or `Keep the
+previous model assignments.` changes nothing, so the previous pins continue across turns and
+automatic continuation rounds. A new directive for a role replaces only that role; unspecified
+roles remain automatic. `主模型恢复自动分配`, `Main model: clear the pin`, or `Return to
+automatic routing for all models.` clears the corresponding pin(s). Raw directives, rather
+than a temporarily resolved provider, are folded into the `modelManagerDirectives` projection,
+so restart, resume and fork replay reconstruct the same intent.
+
+A valid pin bypasses the composer and subagent-route vetoes and **never consumes round-robin
+rotation or advances a failover cursor**. A provider failure on a pinned attempt produces no
+manager retry/model selection; downstream same-model retry and compaction owners remain
+authoritative. Other, unspecified roles keep their normal rotation/failover behavior. Clearing
+the pin restores the role's next unused automatic route.
+
+Bare `@model` ids are exact and case-sensitive. They must resolve to one provider; duplicate
+ids are ambiguous and the manager never picks the first provider. Use `@provider/model` to
+disambiguate or to provide an exact route while discovery is cold (everything after the first
+slash belongs to the model id). Unknown, incomplete and ambiguous resolutions preserve the
+current route, suppress manager failover for that role, and emit an actionable warning rather
+than silently choosing another model. Role-configured routes are deterministic hints while the
+asynchronous catalog is warming; catalog refreshes follow `llm/adapters-updated` and
+`llm/models-updated`.
+
+On DSH 0.2 the directive is parsed at `agent/inbox/claimed`, before `model.current()` fixes the
+first request. The pre-step observer is the DSH 0.1 request-rewrite fallback and also covers a
+missed claim. The report and `routes` action list active pins and their resolved routes.
+
+One harness caveat remains: **the composer's picker also overwrites the deployment default**
+(`selectModel` calls `selectForNextRequest` and `agentDefaultModel.saveSelection`). Picking a
+model for one session therefore changes what brand-new sessions start on too. That is DSH's
+behavior, not a model-manager pin.
 
 ### What "inherited" means
 
@@ -652,10 +688,10 @@ the `Top-level agents` table for any session that got there through a skill. The
 cheat sheet says the same, but only while the planning role actually has models behind it.
 
 **It is a routing aid, not enforcement.** It decides which *role* a top-level request is
-classified into, and nothing else. It cannot make a model think better, and under `hybrid` a model
-you hand-picked in the composer still serves the session: the report row shows role `planning`
-with reason `explicit session selection (respected)` and your route, exactly as it does in plan
-mode. There is no exit gesture — start a new session, or set `planningSkills: []`.
+classified into, and nothing else. It cannot make a model think better. A composer pick does not
+veto the resulting planning route; a direct message pin for `planning` takes precedence instead,
+exactly as it does in plan mode. There is no skill exit gesture — start a new session, or set
+`planningSkills: []`.
 
 ### The `/autoplan` skill
 
@@ -673,12 +709,15 @@ time.
 | Phase | Who runs it | Which model |
 | --- | --- | --- |
 | Plan | one `subagent_fork` the top-level agent dispatches, description `plan: design the implementation plan for <task>` | the `planning` role — the `plan:` label is the existing contract |
-| Implement | the top-level session itself (or plain execution-tier units, per the delegation policy) | the `main` role |
+| Implement | plain execution-tier units dispatched together in a single message; the top-level session integrates, checks cross-unit consistency and verifies | the units take the `execution` role; the integrating top level stays on `main` |
 
 The fork inherits the conversation, so the planner starts with every fact the main model already
-gathered; it returns a decision-complete plan (goal, success criteria, changes by subsystem,
-edge cases, tests, assumptions). The main model then implements it and reports what changed,
-what it ran, and which assumptions it made on the user's behalf. The skill explicitly forbids
+gathered; it returns a decision-complete plan **as a dispatch-ready unit list** (goal, success
+criteria, per-unit scope with the files it may and must not touch, a self-contained brief per
+unit, which units are independent, edge cases, tests, assumptions). The top-level model then
+dispatches the independent units together as execution-tier delegations, integrates what comes
+back, and reports what changed, what it ran, and which assumptions it made on the user's behalf.
+The skill explicitly forbids
 the things that would turn this into an approval flow: no `ask_user_question` to approve the
 plan, no entering or exiting plan mode, no waiting. `autoplan` is deliberately **not** in
 `strategy.planningSkills` — that list pins the whole session to the planning tier, while here the
@@ -734,11 +773,10 @@ the *next* step, which is the best any pre-step hook can do.
 
 Consequences worth knowing:
 
-- **A hand-picked model still wins under `hybrid`.** A route is the manager's own when it
-  selected it (`managerSelected`), and the deployment default when it equals the agent's creation
-  options; anything else is a recorded choice and is respected. Ownership is in-process, so after
-  a restart a session whose route the manager had selected reads as hand-picked and is left alone
-  until a turn actually routes it again — `managed` overrides it as always.
+- **A composer pick no longer vetoes top-level routing.** The configured role route is selected
+  at the claim boundary regardless of an earlier `model/selection`. A valid message pin is the
+  only lasting user-level override. `managerSelected` remains as ownership metadata for reports
+  and for the separate explicit-child-route inheritance safeguard.
 - **Failover cannot retry the same step on another model.** The step's route is fixed, so a
   failure advances the role's cursor, selects the next model for the next request, and the failing
   step ends instead of retrying a model already known to be down. The log says so; on 0.1.x the
@@ -831,7 +869,7 @@ routing cheat sheet, because this is a behavioural policy rather than a routing 
 | Level | Rendered for | What it tells the top-level agent |
 | --- | --- | --- |
 | `off` | nobody | Nothing — no section text at all. |
-| `balanced` (default) | the orchestrating top-level agent | Default to solving substantive work through subagents: delegate the decomposition itself as a `plan:` unit, dispatch the units it returned together in one message, keep coordination / trivial edits / user-facing decisions / final synthesis for yourself, verify what comes back. |
+| `balanced` (default) | the orchestrating top-level agent | Default to solving substantive work through subagents: when a task touches 3 or more files, spans 2 or more independent areas, or needs 4 or more tool calls, delegate the decomposition itself as a `plan:` unit and dispatch the units it returned together in one message; if you are about to edit a second independent area yourself, delegate it instead; keep coordination / single-file edits / user-facing decisions / final synthesis for yourself, verify what comes back. |
 | `eager` | the orchestrating top-level agent | You are the orchestrator: nearly all substantive work — research, analysis, implementation, review, verification — belongs in delegations, the decomposition itself going out as a `plan:` unit first; do work yourself only when no delegation can carry it. |
 
 Both levels end with the same labelling block, so the policy and the role tiers are used
@@ -865,8 +903,12 @@ routed at all, the omit-`provider`/`model` line is dropped because it would warn
 nothing.
 
 Only the tools that resolve are named: with both present the policy mentions `subagent` and
-the `subagent_fork` preference for work that needs this conversation's context; with only
-`subagent` the fork line is dropped. `model_manager(action: "routes")` reports the level
+teaches the fork's cost — a fork re-reads the entire conversation on every one of its steps,
+so it is reserved for units that genuinely need the whole discussion (an initial plan being
+the canonical case), while everything else gets a plain `subagent` with a self-contained
+brief; in a fork-only scope the section keeps the plain `subagent_fork` preference without
+the cost aside, and with only `subagent` the fork line is dropped.
+`model_manager(action: "routes")` reports the level
 (`Auto-delegation: balanced — …`), and the settings card offers the three-way select, so
 switching levels needs no restart — the section reads the live config, so a saved edit
 applies to the next request.
@@ -1116,8 +1158,8 @@ The plugin registers one read-only tool, `model_manager`, with five actions:
 
 | Action | Returns |
 | --- | --- |
-| `report` (default) | A `Top-level agents` table — session id, role, model, reason, live status, and whether the session's model was picked by hand or left at the deployment default — then the per-subagent table: child id, role, model, reason, live status, delegation label, and finally the active mode with subagent-only totals by role/model. Under the top-level table it names any session that is on `planning` because of a planning skill (`Planning skill trigger: <session> → <skill>`). Carries one update-available line when a newer release was found. |
-| `routes` | Role table (role, effective models, role `note`), the shared selection strategy, active mode, the auto-delegation level, the planning-skill list (`Planning skills: grill-me, grilling — …`, or `(disabled)`), the update-check status line, allow-list audit with a YAML snippet for unlisted routes, the vision image-capability check, and the first 8 keywords of each list. |
+| `report` (default) | A `Top-level agents` table — session id, role, model, reason, live status, and composer/default origin — then active message pins and the per-subagent table: child id, role, model, reason, live status, delegation label, and finally the active mode with subagent-only totals by role/model. Under the top-level table it names any session that is on `planning` because of a planning skill (`Planning skill trigger: <session> → <skill>`). Carries one update-available line when a newer release was found. |
+| `routes` | Role table (role, effective models, role `note`), the shared selection strategy, active mode, live session directives and Chinese/English usage examples, the auto-delegation level, the planning-skill list (`Planning skills: grill-me, grilling — …`, or `(disabled)`), the update-check status line, allow-list audit with a YAML snippet for unlisted routes, the vision image-capability check, and the first 8 keywords of each list. |
 | `usage` | Request and subagent counts per role/model across the whole process, including top-level turns. |
 | `client` | Whether the Host composed this package's Web client half into the browser boot graph, the route serving its bundle, and the current graph revision. Use it when the settings card does not appear. |
 | `update` | Forces a fresh [update check](#automatic-update-checks) and returns installed vs latest, the registry, the timestamp, and — when a newer release exists — the paste-ready upgrade command with the live profile name. Use it whenever `report`/`routes` says an update is available, and relay the command to the user. |
@@ -1143,11 +1185,10 @@ Top-level agents — 1
 
 session      role       model                            reason                                       status    the session model was
 -----------  ---------  -------------------------------  -------------------------------------------  --------  --------------------------------
-a1b2c3d4-e  main       user-picked/glm-5.2              explicit session selection (respected)       running   picked by hand, so main yields
+a1b2c3d4-e  main       pku-corpus/main-tier             applied                                     running   composer pick; automatic routing still applies
 
-A reason ending in (respected) is the verdict itself: a human choice won and the
-manager stepped back. Under managed it never does, and a session that never had
-a manual pick is rewritten by the main role.
+Composer selections do not lock the top-level route. Automatic role routing applies
+unless a direct user message pins the role with @model or @provider/model.
 
 Subagent model report — 3 subagent(s)
 
@@ -1190,17 +1231,17 @@ The `reason` column is the outcome for that request:
 | --- | --- |
 | `applied` | The role route was written into the request. |
 | `applied (manager-owned)` | The child's route matched what the manager last applied to it, so it stayed under management and the role route was written again. |
-| `explicit session selection (respected)` | `hybrid`, top-level: the session log carries a `model/selection` event, so the model running is one a person chose in the composer. `main` is skipped and the rotation is not advanced. |
+| `message directive (pinned)` | A direct Chinese/English `@model` directive fixed this role for the session. Rotation and manager failover are suppressed for the pinned attempt. |
+| `message directive unresolved` | The named bare model was unknown, ambiguous, or temporarily unresolvable. The current route was preserved and no alternative was guessed. |
 | `explicit child route (respected)` | `hybrid` found the child's resolved route differed from the parent's effective route, so it was treated as the delegating agent's own choice and left alone. |
 | `lineage unresolved (child route respected)` | No delegating parent could be resolved and the child was not manager-owned, so inheritance was not provable and the child kept its route. |
 | `advisory (not applied)` | `advisory` mode classified the request but changed nothing; the model shown is the one actually used. |
 | `passthrough (role unconfigured)` | The role resolved to no route at all, so the request was returned unchanged. |
 
 A planning-skill escalation adds **no reason string**: the row reads exactly as it would in plan
-mode — `applied`, or `explicit session selection (respected)` when a hand-picked composer model is
-running — and the skill is named on its own line under the table,
-`Planning skill trigger: <session> → <skill>`, which appears only for sessions that reached
-`planning` through a skill.
+mode — `applied`, or `message directive (pinned)` when the planning role has a message pin — and
+the skill is named on its own line under the table, `Planning skill trigger: <session> → <skill>`,
+which appears only for sessions that reached `planning` through a skill.
 
 Verbatim example rows for the two reasons not shown above:
 
@@ -1534,9 +1575,10 @@ degrades to a notice or a log line.
   and the route-level form with its `reasoningEffort` hint.
 - **The pure helpers are exported for testing:** `name`, `Config`, `apply` plus
   `readConfig`, `applyRoute`, `effectiveRouteOf`, `parseVersion`, `compareVersions`,
-  `installedVersion`, `profileHint`, `delegationPolicyText`, `skillNamesOfEvent` — the skill
-  fold's whole recognizer, so the gesture, injection and `tool/call` paths are testable without
-  a session — and the three default lists (vision keywords, planning keywords, planning skills).
+  `installedVersion`, `profileHint`, `delegationPolicyText`, `skillNamesOfEvent`, the directive
+  helpers `modelDirectivesInMessages`, `normalizeDirectiveState`, `applyDirectivePatches`,
+  `resolveModelDirective` and `directiveReferenceParts`, plus the three default lists (vision
+  keywords, planning keywords, planning skills).
 - **It does not touch the subagent allow-list row**, precisely to avoid the duplicate
   loader entry id that would abort startup.
 - **The `model_manager` tool is read-only.** Its description says so and the
@@ -1549,7 +1591,7 @@ degrades to a notice or a log line.
 npm test
 ```
 
-Runs thirteen suites in child processes and aggregates the result — **1019 assertions** at the time
+Runs fifteen suites in child processes and aggregates the result — **1116 assertions** at the time
 of writing. Each suite also runs on its own: `node test/<name>.test.mjs`.
 
 | Suite | Assertions | What it pins |
@@ -1562,12 +1604,14 @@ of writing. Each suite also runs on its own: `node test/<name>.test.mjs`.
 | `failover.test.mjs` | 28 | The failover chain and every guard: it walks to the end of the list and then stops rather than wrapping; `ABORTED`, `INVALID_REQUEST` and `IMAGE_OFFLOAD_REQUIRED` never fail over; a downstream recovery decision is passed through untouched; the per-step cap holds and resets on a new step; `round-robin` does wrap; single-model and disabled roles do nothing; a route outside the role's list is left alone; hostile payloads never throw; subagent chains fail over too. And the cursor isolation of 0.4.0: a planning failure advances only the planning cursor, so the same session back on `main` starts at `main`'s first model, and re-entering plan mode resumes the worn planning chain. |
 | `client-structure.test.mjs` | 37 | The client half loads through `window.__ModuleLoader__`, requires **only** `react`, exports `{ inject, apply }`, registers its locale dictionaries and exactly three surfaces (settings card, usage surface, update chip — the last of which renders `null` while the update store is idle), and — because the check mirrors the real `SlotCore.register` validation — fails if a registration ever loses its `name`. It also declares each `remote.<namespace>` used must appear in `inject`, drives the settings-form bindings, renders the usage surface against a stubbed projection face in both its collapsed and expanded states (an empty-projection case proving those render assertions are not vacuous), and pins the 0.2.0 card shape: exactly one shared selection control writing the top-level `pick`, with no per-role pick control left anywhere in the tree. The update check itself is gated on `window.location`, so the suite provably never fetches. |
 | `client-diagnostic.test.mjs` | 17 | Every branch of `model_manager` with `action: "client"`, including the two that matter most: a bundle the Host will not serve, and a bundle that serves but registers the wrong id. |
-| `usage-projection.test.mjs` | 43 | The projections this plugin registers — all three of them, `modelManagerUsage`, `modelManagerSelection` and since 0.5.0 `modelManagerPlanningSkill`, each asserted to be registered under its own key — and the per-session model-usage fold: bucket sums against the harness's own field names, refusal of unsafe or fractional counts without aborting the fold, usage recovered from an embedded stream, separate attribution per provider/model, immutable state transitions, reference stability that suppresses republishing, and both schemas rejecting junk through the only method cordis calls (`.parse`). |
-| `explicit-selection.test.mjs` | 25 | The rule that `main` yields to a hand-picked session model, and nothing else does: respected under `hybrid`, still applied under `managed`, untouched by a respected call in the round-robin rotation, and falling back to the old rewriting behaviour when the projection service is absent, when `stateOf` throws, or when the key was never registered. A disabled manager is checked too. Plus the `Top-level agents` report table: the hand-picked versus default-driven verdict, no orphaned subagent header when no subagent exists, a row that outlives its agent degrading to `unknown, agent no longer live`, and — read back out of the renderer's own source — proof that the reason column is still padded past the longest reason string it can print. |
+| `usage-projection.test.mjs` | 44 | The four projections — `modelManagerUsage`, `modelManagerSelection`, `modelManagerPlanningSkill` and `modelManagerDirectives` — each asserted under its own key, plus the per-session model-usage fold: bucket sums against the harness's own field names, refusal of unsafe or fractional counts without aborting the fold, usage recovered from an embedded stream, separate attribution per provider/model, immutable state transitions, reference stability that suppresses republishing, and both schemas rejecting junk through the only method cordis calls (`.parse`). |
+| `directive-parser.test.mjs` | 52 | Chinese and English role-first/mention-first parsing; all role aliases; multi-block messages; keep-previous and clear gestures; negation, code, file and non-user exclusion; immutable patch folding and schema rejection; provider-qualified splitting (including slash-containing model suffixes); unique, duplicate, unknown, cold/incomplete and case-sensitive catalog resolution; configured reasoning-effort preservation. |
+| `message-directives.test.mjs` | 44 | Real engine integration: Chinese/English pins selected before the first DSH 0.2 request; observe-only request identity; composer precedence; unspecified roles staying automatic; durable restart replay, override and per-role clear; parent/child inheritance without model-authored authority, parent-disposal fallback, fork replay, and live-parent override/clear precedence; no round-robin consumption; pinned failure/downstream recovery behavior; unpinned failover; DSH 0.1 fallback; disabled/advisory modes; ambiguity diagnostics, qualified escape, report visibility and reasoning-effort preservation. |
+| `explicit-selection.test.mjs` | 25 | Composer selections no longer veto `main`: `hybrid` and `managed` both apply the role, rotation is not secretly consumed, degraded projection answers never throw, and a disabled manager still observes only. Plus the `Top-level agents` report table: composer/default origin without a routing veto, no orphaned subagent header, a row that outlives its agent, and — read back out of the renderer's own source — proof that the reason column is padded past the longest reason string it can print. |
 | `autoplan-skill.test.mjs` | 42 | New in 0.6.0. The bundled `/autoplan` skill: the pure frontmatter parser (`parseSkillMarkdown`) accepting exactly a well-formed SKILL.md — CRLF, edge-trimming, a `---` line inside the body preserved, a `name:` line in the body not mistaken for frontmatter — and returning `undefined` for a missing/unclosed fence, an empty body, an empty description, an invalid name, and every hostile input without throwing; the shipped definition satisfying the runtime contract `dsh-skill` validates on `get()` (kebab name, non-empty description/content, both invocation flags, a string source) and its body carrying the load-bearing instructions (the `plan:`-labelled `subagent_fork`, the no-approval rule, the plan-mode boundary, the `subagent` fallback, the main-tier implementation phase) so it cannot be silently gutted; registration through a mock skills service — exactly once, the shipped definition, an info log naming the skill — and every degradation: a throwing `register()` and a composition with no skills service both leave `apply()` working with a warning, and `routes()` distinguishing registered from not; registration independent of `config.enabled`; and the routing invariant that `/autoplan` is not a planning skill — a top-level session that invoked it stays on the `main` tier, with `/grilling` as the escalating control. The packaging suite additionally pins that `skills/` is in `files` and the body ships. |
-| `planning-skills.test.mjs` | 100 | New in 0.5.0. The skill → top-level `planning` escalation, in eight blocks: the pure event fold `skillNamesOfEvent` over all three records — the `skill-invocation` injection, the `/name` gesture in direct user text, and a model's `skill` `tool/call` with JSON arguments — including the gesture-boundary rules, hostile payloads that record nothing and never throw, and the grammar pinned **byte-identical against the real `dsh-tool-skill`** when a DSH install resolves; `planningSkills` configuration (absent → `grill-me`/`grilling`, explicit `[]` honoured, lowercasing/trimming/de-duplication, invalid names dropped, volatile refs unwrapped, no unknown-key warning either way, and the schema union accepting an array / rejecting anything else); the `modelManagerPlanningSkill` projection (key, `stateVersion`, `init`, folding all three event shapes, mixed-case canonicalization, same-reference returns that suppress republishing, `.parse` rejecting junk); the **live** `agent/pre-step` signal — registered prepended, routing the FIRST request of a gesture step, stickiness across later turns, non-listed skills left on `main`, `[]` disabling it, the enter/reject decision returned by identity, a dozen hostile payloads, a subagent never escalated, `agent/disposed` dropping the live signal, a volatile reload of `[]` applying to the next request, and the info notice firing once per switch; the **durable** signal (a resumed session routing planning from a logged invocation, gesture, or model tool call, a durable name inert under `[]`, and no throw when the projection service is absent); plan mode keeping its own behaviour and owning the trigger when both apply; an explicit composer pick still winning the route while the row records role `planning`; and both diagnostic surfaces — the `Planning skills:` line in `routes` and the `Planning skill trigger:` line in `report`, each in its enabled and disabled form. |
+| `planning-skills.test.mjs` | 100 | New in 0.5.0. The skill → top-level `planning` escalation, in eight blocks: the pure event fold `skillNamesOfEvent` over all three records — the `skill-invocation` injection, the `/name` gesture in direct user text, and a model's `skill` `tool/call` with JSON arguments — including the gesture-boundary rules, hostile payloads that record nothing and never throw, and the grammar pinned **byte-identical against the real `dsh-tool-skill`** when a DSH install resolves; `planningSkills` configuration (absent → `grill-me`/`grilling`, explicit `[]` honoured, lowercasing/trimming/de-duplication, invalid names dropped, volatile refs unwrapped, no unknown-key warning either way, and the schema union accepting an array / rejecting anything else); the `modelManagerPlanningSkill` projection (key, `stateVersion`, `init`, folding all three event shapes, mixed-case canonicalization, same-reference returns that suppress republishing, `.parse` rejecting junk); the **live** `agent/pre-step` signal — registered prepended, routing the FIRST request of a gesture step, stickiness across later turns, non-listed skills left on `main`, `[]` disabling it, the enter/reject decision returned by identity, a dozen hostile payloads, a subagent never escalated, `agent/disposed` dropping the live signal, a volatile reload of `[]` applying to the next request, and the info notice firing once per switch; the **durable** signal (a resumed session routing planning from a logged invocation, gesture, or model tool call, a durable name inert under `[]`, and no throw when the projection service is absent); plan mode keeping its own behaviour and owning the trigger when both apply; a composer pick not vetoing the planning route while the row records role `planning`; and both diagnostic surfaces — the `Planning skills:` line in `routes` and the `Planning skill trigger:` line in `report`, each in its enabled and disabled form. |
 
-| `model-select.test.mjs` | 26 | New in 0.6.1. DSH 0.2's selection contract: the pure helpers (`sameSelection`, `planningSkillInMessages`, `selectionModelOf`); a claimed user message selects the role's route before the step is prepared — plain prompt → `main`, `/grilling` → `planning`, `/autoplan` → `main`, plan mode → `planning`, round-robin committing only on an applied selection, and a hand-picked composer model respected under `hybrid` while `managed` overrides it; the manager's own selection is not mistaken for a hand-picked one on the next turn; `agent/request` returns the step's fixed route untouched (the 0.2 crash path); `agent/pre-step` corrects the next step; failover selects the next model and does not retry the fixed step; and a 0.1.x agent without a selection surface keeps request-time rewriting. |
+| `model-select.test.mjs` | 26 | New in 0.6.1. DSH 0.2's selection contract: the pure helpers (`sameSelection`, `planningSkillInMessages`, `selectionModelOf`); a claimed user message selects the role's route before the step is prepared — plain prompt → `main`, `/grilling` → `planning`, `/autoplan` → `main`, plan mode → `planning`, round-robin committing only on an applied selection, and a composer pick overridden by automatic routing under `hybrid` as well as `managed`; the manager's own selection is not mistaken for a hand-picked one on the next turn; `agent/request` returns the step's fixed route untouched (the 0.2 crash path); `agent/pre-step` corrects the next step; failover selects the next model and does not retry the fixed step; and a 0.1.x agent without a selection surface keeps request-time rewriting. |
 The suites are plain Node scripts — no test framework, and no dependency beyond Node itself.
 
 Two of them optionally pin their expectations against the **real** harness internals rather
@@ -1603,9 +1647,11 @@ outside the repository.
   prepared, so a provider failure advances the role's cursor and selects the next model for the
   next request; the failing step ends rather than being retried on another model. On 0.1.x the
   same-step retry is unchanged. See [Switching models on DSH 0.2.x](#switching-models-on-dsh-02x).
-- **Selection ownership is in-process.** A route the manager selected reads as hand-picked after a
-  restart, because 0.2 records every selection in the same durable event; `managed` overrides it,
-  and the next turn that routes the session re-establishes ownership.
+- **Directive resolution depends on the live provider catalog.** Raw pins survive restart, but a
+  bare id can become unknown or ambiguous if providers change. Fully qualified pins are stable;
+  unresolved pins preserve the current route and suppress manager failover rather than silently
+  selecting an alternative. Image admission also occurs before a new directive can switch the
+  session model, so a directive cannot rescue an attachment rejected by DSH's pre-prompt check.
 - **`/autoplan` is a workflow, not enforcement.** The body is injected as instructions, so the
   model decides how faithfully to follow it: nothing forces the fork, and nothing stops a model
   from asking a question anyway. What the plugin does guarantee is the tiers — the `plan:` label
@@ -1657,11 +1703,10 @@ outside the repository.
   at 42 characters with `…`, and `"` becomes `'`.
 - **`roles.<role>.note` affects only the `routes` table.** It is human annotation; no
   routing decision, report or count reads it, and the boot log does not print it.
-- **`main` empty is the simplest policy, and now not the only one.** With `main: []` a top-level
-  turn outside plan mode and outside a planning skill is never rewritten. With `main` configured
-  under `hybrid`, a session whose model was picked by hand keeps it (see "`main` and the composer's
-  model picker") and only untouched sessions are rewritten; under `managed` every top-level
-  request is rewritten, chosen by hand or not.
+- **`main` empty is the simplest passthrough policy.** With `main: []` and no message pin, a
+  top-level turn outside plan mode and outside a planning skill keeps its current route. With an
+  automatic `main` route, composer selections are overridden under both `hybrid` and `managed`;
+  only a direct message directive creates a session-long pin.
 - **The card can only pick what the catalog advertises.** A route the catalog stopped returning keeps its row and stays editable, labelled `(not advertised)`, but you cannot add such a route — or any model absent from the catalog — from the UI. Provider and model are never free text here, so a typo cannot be written into the config; use the patch layer for a route the host does not advertise.
 - **The card has no image-capability information.** `session/modelCatalog` exposes ids,
   names and reasoning efforts, not modalities, so nothing in the UI stops you picking a

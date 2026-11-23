@@ -253,6 +253,17 @@ const definition = autoplanSkillDefinition();
   check('B13 the body does not leak the frontmatter',
     !body.trimStart().startsWith('---'), body.slice(0, 20));
 
+  check('B15 the body requires a dispatch-ready unit list from the planner',
+    /dispatch-ready unit list/i.test(body), 'no dispatch-ready unit list contract');
+  check('B16 the body dispatches the units together in a single message',
+    /together in a single message/.test(body), 'no single-message dispatch rule');
+  check('B17 the body makes dispatch the Phase 2 default, not the fallback',
+    /Implement a unit yourself only when/.test(body)
+      && !/Implement it yourself, or dispatch/.test(body),
+    'Phase 2 still defaults to implementing itself');
+  check('B18 the body teaches the fork cost so execution units stay plain subagents',
+    /re-reads the entire conversation/.test(body), 'no fork cost note');
+
   // The file is the single source of truth for the registered name.
   const dir = join(repoRoot, 'skills', 'autoplan');
   check('B14 the skill name matches its directory',

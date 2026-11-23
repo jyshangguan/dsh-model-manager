@@ -1,11 +1,9 @@
 /**
- * The rule this plugin now implements: `main` replaces a route the user never
- * chose, and does not overrule one they did.
- *
- * The proof is a durable `model/selection` event folded into the
- * `modelManagerSelection` projection, read back at request time through
- * `sessionProjections.stateOf`. Each scenario builds its own engine so the
- * captured registry cannot leak between cases.
+ * Composer selections are not routing locks: `main` applies whether or not a
+ * model/selection event exists. Only direct message directives pin a role.
+ * The old modelManagerSelection projection remains as report metadata, not as
+ * routing precedence. Each scenario builds its own engine so the captured
+ * registry cannot leak between cases.
  */
 
 import { readFileSync } from 'node:fs';
@@ -100,9 +98,9 @@ console.log('1. hybrid');
 {
   const h = harness(CONFIG('hybrid'), { explicit: true });
   const out = await h.request(topLevel(), COMPOSER);
-  check('an explicit session selection is respected', out.provider === 'user-picked' && out.model === 'session-choice',
+  check('an explicit composer selection no longer vetoes main', out.provider === 'mgr' && out.model === 'main-0',
     JSON.stringify(out));
-  check('the projection was actually consulted', h.calls.includes('modelManagerSelection'), JSON.stringify(h.calls));
+  check('message directive state is consulted instead', h.calls.includes('modelManagerDirectives'), JSON.stringify(h.calls));
 }
 {
   const h = harness(CONFIG('hybrid'), { explicit: false });
@@ -111,15 +109,14 @@ console.log('1. hybrid');
     JSON.stringify(out));
 }
 {
-  // Non-advancement is only observable across the switch: a respected call must
-  // leave the rotation at index 0, so the first call that *is* applied still
-  // gets main-0 rather than having silently consumed it.
+  // Composer history does not suppress either request or consume an extra
+  // hidden rotation: both calls behave exactly like an untouched session.
   const h = harness(CONFIG('hybrid'), { explicit: true });
   await h.request(topLevel(), COMPOSER);
   h.setExplicit(false);
   const after = await h.request(topLevel(), COMPOSER);
-  check('a respected selection does not consume the rotation', after.model === 'main-0',
-    `first applied call got ${after.model}`);
+  check('composer history neither blocks nor secretly advances rotation', after.model === 'main-1',
+    `second applied call got ${after.model}`);
 }
 {
   const h = harness(CONFIG('hybrid'), { explicit: false });
@@ -170,9 +167,8 @@ console.log('\n5. the report shows what served the top-level agent');
   await h.request(topLevel(), COMPOSER);
   const out = await h.tool().execute({ action: 'report' });
   check('the report has a top-level section', out.includes('Top-level agents'), out.slice(0, 70));
-  check('it records the hand-picked origin', out.includes('picked by hand, so main yields'), out.slice(0, 200));
-  check('it records the reason that proved the override',
-    out.includes('explicit session selection (respected)'), out.slice(0, 200));
+  check('it records that composer picks do not lock routing', out.includes('composer pick; automatic routing still applies'), out.slice(0, 240));
+  check('it records the normal automatic-route reason', out.includes('applied'), out.slice(0, 200));
   check('no orphan subagent table when no subagent exists',
     !out.includes('Subagent model report') && !out.includes('child       role'), out.slice(0, 220));
   const headers = out.split('\n').filter((l) => l.includes('status') && (l.includes('reason') || l.includes('label')));
@@ -205,16 +201,16 @@ console.log('\n5. the report shows what served the top-level agent');
   const h = harness(CONFIG('hybrid'), { explicit: false });
   await h.request(topLevel(), COMPOSER);
   const out = await h.tool().execute({ action: 'report' });
-  check('an untouched session is reported as default-driven',
-    out.includes('the deployment default, so main applies'), out.slice(0, 220));
+  check('an untouched session is reported as automatically routed',
+    out.includes('deployment default; automatic routing applies'), out.slice(0, 240));
   check('and its route really was rewritten by main', out.includes('mgr/main-0'), out.slice(0, 220));
 }
 {
   const h = harness(CONFIG('managed'), { explicit: true });
   await h.request(topLevel(), COMPOSER);
   const out = await h.tool().execute({ action: 'report' });
-  check('managed reports the pick but shows the override',
-    out.includes('picked by hand, so main yields') && out.includes('mgr/main-0'), out.slice(0, 240));
+  check('managed reports the composer origin and the automatic route',
+    out.includes('composer pick; automatic routing still applies') && out.includes('mgr/main-0'), out.slice(0, 240));
 }
 
 console.log('\n6. a decision outlives its agent');
@@ -227,7 +223,7 @@ console.log('\n6. a decision outlives its agent');
     out.includes('Top-level agents') && out.includes('unknown, agent no longer live'),
     out.slice(0, 240));
   check('and the row is marked inactive rather than dropped',
-    out.includes('inactive') && out.includes('picked by hand, so main yields') === false,
+    out.includes('inactive') && out.includes('composer pick; automatic routing still applies') === false,
     out.slice(0, 240));
 }
 {

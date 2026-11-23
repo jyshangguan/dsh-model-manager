@@ -24,7 +24,9 @@ const SUITES = [
   ['client-structure', 'client-structure.test.mjs', 'client half load, exports, and slot registration'],
   ['client-diagnostic', 'client-diagnostic.test.mjs', 'host-side client self-diagnosis branches'],
   ['usage-projection', 'usage-projection.test.mjs', 'per-session model usage folded from the durable log'],
-  ['explicit-selection', 'explicit-selection.test.mjs', 'hybrid respects an explicit session model selection'],
+  ['directive-parser', 'directive-parser.test.mjs', 'Chinese/English @model directives, state folding, and provider resolution'],
+  ['message-directives', 'message-directives.test.mjs', 'session-persistent role pins, inheritance, composer precedence, and no failover'],
+  ['explicit-selection', 'explicit-selection.test.mjs', 'composer selections do not veto automatic role routing'],
   ['planning-skills', 'planning-skills.test.mjs', 'planning skills (grilling / grill-me) escalate the top-level session to the planning tier'],
   ['autoplan-skill', 'autoplan-skill.test.mjs', 'the bundled /autoplan skill: parser, registration, degradation, and the main-tier invariant'],
 

@@ -198,6 +198,20 @@ console.log('\n--- delegationPolicyText tiers (pure) ---');
 {
   const both = plugin.delegationPolicyText('balanced', ['subagent', 'subagent_fork']);
   checkTrue('D35 a bare call keeps both tier labels', both.includes('`plan:`') && both.includes('`vision:`'), 'labels missing');
+  checkTrue('D40 balanced carries numeric dispatch triggers',
+    both.includes('3 or more files') && both.includes('2 or more independent areas')
+      && both.includes('4 or more tool calls'),
+    'no numeric triggers in balanced');
+  checkTrue('D41 balanced keeps the single-file lower bound for doing work yourself',
+    both.includes('edits confined to a single file'), 'single-file lower bound missing');
+  checkTrue('D42 with both tools the fork line teaches the fork cost',
+    both.includes('Prefer `subagent` with a self-contained brief')
+      && both.includes('a fork re-reads the entire conversation'),
+    'fork cost guidance missing');
+  const forkOnly = plugin.delegationPolicyText('balanced', ['subagent_fork']);
+  checkTrue('D43 a fork-only scope keeps the plain fork preference without the cost aside',
+    forkOnly.includes('Prefer `subagent_fork`') && !forkOnly.includes('re-reads the entire conversation'),
+    'fork-only line changed shape');
   const noPlan = plugin.delegationPolicyText('balanced', ['subagent'], { planning: false });
   checkTrue('D36 planning:false drops every plan: mention',
     !noPlan.includes('`plan:`') && noPlan.includes('`vision:`') && noPlan.includes('Omit `provider`'),

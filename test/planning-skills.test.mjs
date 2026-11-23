@@ -65,7 +65,7 @@ const EXEC = { provider: PK, model: 'execution-tier' };
 const VISION = { provider: PK, model: 'vision-tier' };
 // The deployment default a top-level session rides before `main` rewrites it.
 const DEFAULT_ROUTE = { provider: PK, model: 'session-default' };
-// A route a person picked in the composer; `main` must never overwrite it.
+// A composer route is not a pin; automatic role routing still overrides it.
 const COMPOSER = { provider: 'user-picked', model: 'composer-choice' };
 
 /** Plugin config with every tier configured; strategy overrides come in. */
@@ -628,18 +628,18 @@ console.log('\n--- F. plan mode keeps its own behaviour ---');
 }
 
 // ===========================================================================
-console.log('\n--- G. an explicit composer pick still wins the route ---');
+console.log('\n--- G. a composer pick does not veto the planning route ---');
 // ===========================================================================
 {
-  // A human choice beats the manager's route exactly as it does in plan mode;
-  // the planning *tier* decision stands, only the route is respected.
+  // Planning skills still choose the planning tier; a composer selection is
+  // merely the previous route and no longer changes routing precedence.
   const h = harness(config(), { stateOf: { modelManagerSelection: { explicit: true } } });
   const a = h.add(topAgent('g1'));
   await h.preStep(a, [userText('/grilling')]);
-  routeEq('G1  a skill-triggered request keeps the composer-picked route', await h.request(a, COMPOSER), COMPOSER);
+  routeEq('G1  a skill-triggered request overrides the composer route', await h.request(a, COMPOSER), PLAN);
   const out = await h.tool().execute({ action: 'report' });
-  const row = out.split('\n').find((l) => l.includes('explicit session selection (respected)'));
-  check('G2  the remembered reason is the explicit-selection verdict', row !== undefined, out.slice(0, 200));
+  const row = out.split('\n').find((l) => l.includes('planning-tier') && l.includes('applied'));
+  check('G2  the remembered reason is a normal role application', row !== undefined, out.slice(0, 200));
   check('G3  the row still records the planning role', row !== undefined && row.includes('planning'),
     row ?? '(no row)');
 }
