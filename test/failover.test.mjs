@@ -140,6 +140,20 @@ console.log('\n=== B. never fail over on a cancellation or a request-content err
   check('B5 the pointer did not move', routeOf(await w.request(a, M('A'))) === `${PK}/A`, routeOf(a.__header), `${PK}/A`);
 }
 
+console.log('\n=== B2. the 0.2.2-rc.3 refusal-code split keeps failing over ===');
+{
+  // DSH 0.2.2-rc.3 renamed the DeepSeek content-refusal failure from
+  // MALFORMED_RESPONSE to CONTENT_REFUSED; the manager must keep advancing the
+  // chain on the new code exactly as it did on the old one.
+  const w = makeWorld();
+  plugin.apply(w.ctx, cfg({ main: { models: [M('A'), M('B')] } }));
+  const a = w.addAgent('s-b2', M('A'));
+  await w.request(a, M('A'));
+  const d = await w.requestError(a, 'CONTENT_REFUSED');
+  check('B2a CONTENT_REFUSED still asks for a retry', d && d.kind === 'retry', d, { kind: 'retry' });
+  check('B2b the retried step uses model 2', routeOf(await w.request(a, M('A'))) === `${PK}/B`, routeOf(a.__header), `${PK}/B`);
+}
+
 console.log('\n=== C. downstream recovery is authoritative ===');
 {
   const w = makeWorld();

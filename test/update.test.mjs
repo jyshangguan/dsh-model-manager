@@ -176,8 +176,9 @@ try {
     checkTrue('U31 a newer release is reported as available',
       out.includes('UPDATE AVAILABLE') && out.includes(`installed : ${manifest.version}`) && out.includes('99.0.0'),
       out);
-    checkTrue('U32 the report carries the paste-ready upgrade command',
-      out.includes(`dsh plugin --profile ${profileHint() ?? '<profile>'} add @darkbear9494/dsh-model-manager@latest`),
+    checkTrue('U32 the report carries the paste-ready upgrade commands',
+      out.includes(`dsh plugin --profile ${profileHint() ?? '<profile>'} remove @darkbear9494/dsh-model-manager`)
+        && out.includes(`dsh plugin --profile ${profileHint() ?? '<profile>'} add @darkbear9494/dsh-model-manager@latest`),
       out);
     checkTrue('U33 the registry was fetched with the abbreviated packument accept header',
       fetchCalls[0]?.url === 'https://registry.npmjs.org/@darkbear9494%2fdsh-model-manager'

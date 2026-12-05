@@ -225,6 +225,24 @@ console.log('\n--- delegationPolicyText tiers (pure) ---');
     unrouted.includes('`plan:`') && !unrouted.includes('Omit `provider`'), 'omit rule kept');
   const eagerOmit = plugin.delegationPolicyText('eager', ['subagent']);
   checkTrue('D39 eager carries the omit rule too', eagerOmit.includes('Omit `provider`'), 'omit rule missing in eager');
+  checkTrue('D44 balanced sends small mechanical units to the cheap execution tier',
+    both.includes('Small mechanical units') && both.includes('cheap execution models'),
+    'small-task dispatch sentence missing in balanced');
+  const eagerSmall = plugin.delegationPolicyText('eager', ['subagent', 'subagent_fork']);
+  checkTrue('D45 eager sends small mechanical units to the cheap execution tier',
+    eagerSmall.includes('Small mechanical units') && eagerSmall.includes('cheap execution models'),
+    'small-task dispatch sentence missing in eager');
+}
+
+console.log('\n--- small-task dispatch is never rendered when off ---');
+{
+  registeredSections.length = 0;
+  applyWith({ mode: 'managed', autoDelegate: 'off' });
+  const offSection = registeredSections.find((section) => section.name === 'model-manager:delegation');
+  const offText = offSection?.text(topLevel);
+  checkTrue('D46 an off engine never renders the small-task dispatch sentence',
+    typeof offText === 'string' && !offText.includes('Small mechanical units'),
+    `got: ${JSON.stringify(offText)}`);
 }
 
 console.log('\n--- routes surface ---');

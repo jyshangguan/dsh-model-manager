@@ -2,13 +2,13 @@
 
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
-actually used. Version **0.7.2**.
+actually used. Version **0.9.1**.
 
 ## Highlights
 
 - **Four-role routing.** The delegation label is the contract: a leading `plan:` / `vision:` prefix decides the tier outright; keyword matching is the fallback.
 - **Message-authored `@model` pins.** A direct Chinese/English directive pins a role to a model for the whole session — durable projection, replayed on restart/resume/fork, inherited by children, suppresses failover, never guesses on ambiguity.
-- **One-turn commands.** `/readimage` runs one message (with images) on `vision`; `/quicktask` runs one text message on `execution`. Each expires after its turn.
+- **One-turn commands.** `/readimage` runs one message (with images) on `vision`; `/quicktask` runs one text message on `execution`; `/hardtask` runs one text message on `planning`, the most capable tier. Each expires after its turn.
 - **Planning-skill escalation.** Invoking `grilling` / `grill-me` puts the session on `planning` for its life. The bundled `/autoplan` skill plans on the planning tier, then implements on `main` with no approval gate.
 - **Auto-delegation policy.** `off` / `balanced` / `eager` system-prompt section teaching the top-level agent to plan and dispatch subagents.
 - **`model_manager` tool.** Read-only `report` / `routes` / `usage` / `client` / `update`, plus a per-session model-usage panel in the session header.
@@ -31,7 +31,7 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-The latest npm release is **0.6.1**; GitHub `main` is already **0.7.2**, so the GitHub and
+The latest npm release is **0.7.2**; GitHub `main` is already **0.9.1**, so the GitHub and
 working-copy forms are how you get the current code. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
 wrong profile is invisible. The Plugins page **Add plugin** field accepts the same four forms
@@ -217,8 +217,8 @@ model-manager pin.
 
 ## One-turn commands
 
-`/readimage` and `/quicktask` put **one message's turn** on a role, then expire. They are real
-slash commands registered through the harness's `commands` service (the same service `/plan`
+`/readimage`, `/quicktask` and `/hardtask` put **one message's turn** on a role, then expire. They are
+real slash commands registered through the harness's `commands` service (the same service `/plan`
 comes from), so they appear in the composer's command autocomplete.
 
 ### Shared contract
@@ -269,18 +269,46 @@ deserve the main model ("rename this variable", "what does this error mean"). Wh
 - **Two tokens, one message:** a message carrying both `/readimage` and `/quicktask` binds
   `/readimage` — the image is physically present and only a vision-capable model can serve it.
 - **Name collisions are first-wins.** The registry only shadows a duplicate name, so the manager
-  resolves a config pointing both commands at one name itself: the earlier command (read-image)
-  keeps the name, the later is skipped with a warning.
+  resolves a config pointing several commands at one name itself: the earlier command in the
+  order read-image → hard-task → quick-task keeps the name, the later is skipped with a warning.
 
 `report` names the trigger `command:quicktask` and prints a `Quick-task command:` block; `routes`
 prints a line per command (or says it is disabled / not registered).
 
-**Configuration.** `strategy.readImageCommand` (default `'readimage'`) and
-`strategy.quickTaskCommand` (default `'quicktask'`); an explicit `''` disables both the command
-and the gesture. Names are trimmed, lowercased, and must be kebab-case starting with a letter
-(`[a-z][a-z0-9]*(-[a-z0-9]+)*`); an invalid name warns and disables the feature. A Settings save
-re-registers the command under the new name immediately. Both register even with `enabled: false`
-(only the model switch stops); the refusals live in the handler.
+### /hardtask
+
+Puts the turn on `planning` (the 规划 role) — the capable end, for the request that deserves the
+most capable model the profile has (a root-cause investigation, an architecture decision, a
+research-and-synthesize task). It is a **model choice, not a mode**: only the model serving the
+turn changes. What differs from `/quicktask`:
+
+- **Text only, on purpose.** No attachment support is declared; the executor refuses an
+  invocation carrying attachments before dispatch, and the handler defends the same contract
+  defensively. An image belongs to `/readimage`.
+- **Not plan mode.** `/hardtask` changes only the *model* serving its turn. Plan mode is the
+  harness's own `/plan` command — its own tool restrictions, its whole-session life — and
+  `/hardtask` never enters or leaves it: the manager only ever **reads** the plan-mode
+  controller, it has no write path. `/plan` stays the one and only way to enter planning mode.
+  If plan mode happens to be active, a `/hardtask` turn rides the same tier anyway (both name
+  the planning role), and the next plain turn returns to plan mode's route.
+- **Failover walks the planning chain** (there is no fallback below planning — the vision role
+  falls back to execution, planning does not).
+- **Two tokens, one message:** `/hardtask` beats `/quicktask` (a hard task that lands on the
+  cheap execution tier may fail outright, while a quick task on planning merely costs more) and
+  loses to `/readimage` (the image is physically present).
+- **Name collisions are first-wins** in the order read-image → hard-task → quick-task, exactly
+  like the other commands.
+
+`report` names the trigger `command:hardtask` and prints a `Hard-task command:` block; `routes`
+prints a line per command (or says it is disabled / not registered).
+
+**Configuration.** `strategy.readImageCommand` (default `'readimage'`),
+`strategy.quickTaskCommand` (default `'quicktask'`) and `strategy.hardTaskCommand` (default
+`'hardtask'`); an explicit `''` disables both the command and the gesture. Names are trimmed,
+lowercased, and must be kebab-case starting with a letter (`[a-z][a-z0-9]*(-[a-z0-9]+)*`); an
+invalid name warns and disables the feature. A Settings save re-registers the command under the
+new name immediately. All three register even with `enabled: false` (only the model switch stops);
+the refusals live in the handler.
 
 ## Planning skills and /autoplan
 
@@ -332,8 +360,8 @@ registered (…)`. It registers even with `enabled: false`.
 | Level | What it tells the top-level agent |
 | --- | --- |
 | `off` | Nothing — no section text. |
-| `balanced` (default) | Default to subagents for substantive work: 3+ files, 2+ independent areas, or 4+ tool calls → delegate the decomposition as a `plan:` unit and dispatch the returned units together; delegate a second independent area rather than editing it yourself; keep coordination, single-file edits, user-facing decisions and final synthesis; verify what comes back. |
-| `eager` | You are the orchestrator: nearly all substantive work belongs in delegations, the decomposition going out as a `plan:` unit first; do work yourself only when no delegation can carry it. |
+| `balanced` (default) | Default to subagents for substantive work: 3+ files, 2+ independent areas, or 4+ tool calls → delegate the decomposition as a `plan:` unit and dispatch the returned units together; delegate a second independent area rather than editing it yourself; keep coordination, single-file edits, user-facing decisions and final synthesis; small mechanical units — lookups, formatting, single-file edits, quick verifications — go out plain-labelled so they run on the fast, cheap execution models; verify what comes back. |
+| `eager` | You are the orchestrator: nearly all substantive work belongs in delegations, the decomposition going out as a `plan:` unit first; do work yourself only when no delegation can carry it; small mechanical units — lookups, formatting, single-file edits, quick verifications — are dispatched plain-labelled so they run on the fast, cheap execution models. |
 
 Both levels end with the same labelling block (`plan:` = thinking, `vision:` = images, plain =
 execution; prefix decides, keywords fall back) and — under any mode that routes — tell the agent
@@ -433,7 +461,9 @@ id `model-manager`) — nothing on the Plugins page — plus two read-only sessi
 the per-session usage panel (`model-manager-usage`) and the update chip (`model-manager-update`).
 The card edits exactly `roles.<role>.models`, the top-level `pick`, `strategy.mode` and
 `strategy.autoDelegate`, so the card and the YAML are two views of one config; it never edits
-patch files, so a value pinned by a patch layer must be edited in the patch.
+patch files, so a value pinned by a patch layer must be edited in the patch. (The Model check
+section below also writes the *provider* namespaces' model-input fields — a different config
+surface from this row's own.)
 
 Every control writes on `change` (no Save button); the host re-reads config on
 `loader/volatile-update`, so the next request uses the new value without a restart. Writes are
@@ -442,8 +472,82 @@ Model rows are catalog-fed `<select>`s; a route the catalog stopped advertising 
 marked `(not in catalog)`, rather than being silently swapped. The effort picker appears only when
 the selected model advertises reasoning efforts. When the card cannot show values (no form,
 unavailable namespace, read-only deployment, catalog loading/empty/failed) it renders a notice
-instead of blanking the slot. The card cannot tell you whether a model accepts images (the catalog
-carries no modality field) — use `model_manager(action: "routes")` for that audit.
+instead of blanking the slot.
+
+The card body is three **collapsible sections** (collapsed by default; the header button unfolds
+each one, and a no-form render still offers the third): **模型配置** — the four role editors
+(the models each role uses, in fallback order); **使用方式** — the shared selection strategy,
+the auto-delegation level and the distribution mode; **模型检查** — the independent model
+check described next.
+
+### Model check
+
+Below the distribution mode the card carries a **Model check** section (0.8.0; redesigned in
+0.8.1). **实测**, the single button next to the model select, is the whole interaction: one
+request returns both the config facts and both probe verdicts, and the current config is
+always visible in the editor below.
+
+- **配置声明 (declared config)** — what DSH's adapters will actually send, carried in the
+  same probe response: whether the route is registered, whether the model is advertised,
+  which input modalities the config declares, and where that declaration comes from (the
+  model entry itself, or the inherited provider default — pi-ai models with no explicit
+  `input` inherit `defaultInput`, i.e. text-only). A note says exactly what this is:
+  a statement about the config file, not about the endpoint.
+- **实测 (probes)** — what the endpoint actually answers, ONE button running both
+  probes: a tiny text generation through the llm stream (also the latency baseline)
+  and the image probe, which asks the provider's gateway DIRECTLY (see the next
+  bullet — the raw usage's image tokens are the only exact signal). The probe image
+  is 16×16 because the qwen-omni family rejects sides ≤10px, which made a 1×1 probe
+  report a vision model as text-only. A refusal is a failure carrying the gateway's
+  own message — e.g. a text-only model answers "The current model only supports
+  text modality" — and a request that succeeds WITHOUT counting the image is
+  **ignored** (the gateway dropped it silently — glm-5 answers the request, then
+  tells you the picture is "Missing"): such a route must not be configured for
+  image input. Detection never writes config.
+- **直连实测 is the primary image verdict** — 实测 is independent of DSH's declared
+  config by design, so the image probe ALWAYS asks the provider's own gateway first,
+  built from the live settings profile (baseURL + the credential its `apiKeyEnv`
+  names — resolved, never stored): one openai-completions request with the probe PNG,
+  classified by the raw usage — image tokens counted → ok; an HTTP error → the
+  gateway's code and message; a 200 without counted image tokens → **ignored** (the
+  gateway dropped the image). This is the only exact signal: pi-ai serializes an
+  image request as the image part PLUS a text handle, so the llm-stream input-token
+  count inflates even when the gateway drops the image (glm-5 live: 6 input tokens
+  direct, 171 through the adapter — a "count above baseline" heuristic reported that
+  as image support, which it never was). Only providers that cannot be probed this
+  way (other protocols, no baseURL) fall back to the llm stream — which then reports
+  request completion only and claims no drop detection.
+
+When the direct probe cannot run (a provider on another protocol, or without a `baseURL`),
+the image row of a text-only model reports **已跳过** with that reason — tick 图像 in the
+editor below (the write lands in `cordis.patch.yml` and is live immediately), then press
+实测 again; the image probe now runs through the llm stream for real.
+
+The browser half calls the host through `POST /model-manager/api/check` on the GUI's own
+webserver (`probes: { text, image }` selects what to run; a plain read sends no request). That
+service is optional: a headless composition serves no route, the card says so and points at the
+same operation's other caller — `model_manager(action: "check")` with `provider`, `model` and
+`probe: 'none' | 'text' | 'image' | 'both'` (one implementation, two callers).
+
+Under the result sits the **accepted input** editor, the surface stock DSH does not give you
+(you would hand-edit `cordis.patch.yml`): for `llm-pi-ai` providers it writes the model entry's
+`input` (`modelOverrides.<id>` for builtins without a models list), for the direct DeepSeek
+adapter `inputModalities` — clearing `imagePixelBudget` / `imageMaxBytes` when image is removed,
+exactly as the stock Models page would. The checkboxes state where the write lands: **straight
+into that provider's `cordis.patch.yml` section, live immediately, no restart** — reloading the
+catalog on save. A provider whose settings layout the card does not know stays read-only and
+shows the YAML snippet instead.
+
+A custom model entry (a hand-written row in a provider's `models` list) can also be **deleted
+from here**: 删除此模型 arms on the first click, 确认删除？ fires on the second, and the entry is
+spliced out of `cordis.patch.yml` (an array-index `unset`, the settings domain's own removal
+semantic). The catalog reloads, so the model disappears from every option list — the check
+select, the role pickers, the stock Models page — and any role that still referenced it is
+rewritten without it, so no "(not in catalog)" ghost survives. Builtin providers' models
+cannot be deleted this way (they come from the installed catalog; only their override can be
+edited), and the **agent default model is refused with a notice** (the `agent-default-model`
+row's fields are all volatile, so the card reads the live default): change the default first,
+then delete.
 
 ## Configuration
 
@@ -475,6 +579,7 @@ config: …` and the previous config stays in force. Complete key set (schema de
       # planningSkills: omitted = ['grill-me', 'grilling']; [] DISABLES the trigger
       readImageCommand: readimage  # default: readimage; '' DISABLES the command and the text gesture
       quickTaskCommand: quicktask  # default: quicktask; '' DISABLES the command and the text gesture
+      hardTaskCommand: hardtask    # default: hardtask; '' DISABLES the command and the text gesture
       historyLimit: 300       # default: 300; any positive value floors to an integer, minimum 1
       autoDelegate: balanced  # default: balanced; "off" | "balanced" | "eager" (unknown → balanced)
     update:
@@ -502,8 +607,9 @@ Each `models` entry:
   them, and `[]` switches that classifier off. Entries are trimmed and empties dropped.
 - `planningSkills` normalizes further (lowercased, de-duplicated, non-kebab dropped), so an
   all-invalid list equals `[]`. Membership is checked against live config every request.
-- `readImageCommand` / `quickTaskCommand`: absent/non-string → the default; `''` disables; an
-  invalid name warns and disables. If both resolve to one name, read-image keeps it (first-wins).
+- `readImageCommand` / `quickTaskCommand` / `hardTaskCommand`: absent/non-string → the default;
+  `''` disables; an invalid name warns and disables. If two resolve to one name, the earlier
+  command in the order read-image → hard-task → quick-task keeps it (first-wins).
 - `historyLimit`: any positive finite number floors to an integer ≥ 1; `0`, negative, non-number
   or absent all mean 300.
 - Switching a request to a different route **drops an inherited reasoning effort** unless the role
@@ -588,8 +694,8 @@ logged at boot).
 npm test
 ```
 
-Runs the suites in child processes and aggregates the result — **1576 assertions** across
-**18 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
+Runs the suites in child processes and aggregates the result — **2135 assertions** across
+**22 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
 scripts — no framework, no dependency beyond Node, no network, nothing written outside the repo.
 Two optionally pin expectations against the **real** harness internals (`dsh-subagent`'s
 `resolveChildAgentOptions` and the allow-list gate); `test/paths.mjs` finds DSH from the `dsh`
@@ -615,6 +721,7 @@ when neither resolves.
 | `model-select` | 26 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, and the 0.1.x rewrite fallback. |
 | `readimage` | 178 | The gesture helper and name normalizer, command registration/re-arm, handler forwarding and every refusal, the turn-keyed override lifecycle, composer hand-back and newer-pick rules, precedence, and the 0.1.x path. |
 | `quicktask` | 183 | The shared machinery on execution: text-only contract, every refusal, the override lifecycle, both-gesture precedence, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
+| `hardtask` | 201 | The shared machinery on planning: text-only contract, every refusal, the override lifecycle, both-gesture precedence both ways, the model-choice-not-plan-mode invariant, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
 | `pin-command` | 92 | Pin × one-turn-command composition on the real engine: pinned vision/execution serving commanded turns, pins surviving turns and restart, failover suppression, clear gestures, the 0.1.x path, and the composer policy end-to-end. |
 
 The `readimage` count (178) is without a DSH install; with one, two extra grammar pins bring it to
@@ -663,3 +770,7 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.7.0** — `/readimage`, the first one-turn command (vision, with image admission).
 - **0.7.1** — `/quicktask`, the one-turn command's cheap end (execution, text only).
 - **0.7.2** — message-authored `@model` session pins; a composer pick is no longer a routing lock.
+- **0.8.0** — the delegation policy now sends small mechanical units to the fast, cheap execution tier; a Model check section (plus `model_manager` action `check` and `POST /model-manager/api/check`) reports registered/advertised/input modalities with an optional live one-token ping, and edits pi-ai/deepseek input modalities in place.
+- **0.8.1** — Model check redesigned after feedback: the declared config and the endpoint's actual capability are reported separately (a config that says text-only no longer masquerades as a verdict), the one-token ping is fixed (`INVALID_PREPARED_CALL`), and a real **image probe** tests what the endpoint accepts — reading each stream to its terminal chunk so a provider refusal is a failure carrying the gateway's message, not a false ok, and falling back to a **direct gateway probe** (live settings profile + resolved credential) so a text-only-declared model still gets an honest image verdict with no config change. ONE **实测** button beside the model select runs everything (the separate free-read button is gone; its facts ride along in the probe response); detection never writes config; the probe image is 16×16 because the qwen-omni family rejects sides ≤10px; and a request that succeeds without counting the image is reported as **ignored** (the gateway dropped it — observed on glm-5), so a silent-drop route is never configured as image-capable. Saves are stated to land in `cordis.patch.yml`, live without a restart, and a custom model entry can be deleted straight from the card (role references cleaned). Config-declared pi-ai providers (custom gateways the llm discovery refuses) resolve their settings layout through the provider form itself, so their editors work too.
+- **0.9.0** — `/hardtask`, the one-turn command's capable end (planning, text only): the turn carrying it runs on the planning role's model — the profile's most capable tier — for one turn only, then routing returns to normal. A model choice, not a mode: `/plan` remains the only way to enter plan mode, and the manager only ever reads the plan-mode controller. Precedence `/readimage` > `/hardtask` > `/quicktask` when one message carries two tokens; `strategy.hardTaskCommand` configures or disables it like its siblings.
+- **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still serves 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.

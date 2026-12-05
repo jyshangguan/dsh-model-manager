@@ -63,6 +63,17 @@
           # normally again. Omitting the key uses the built-in 'quicktask';
           # an explicit '' disables the command and the gesture scan.
           # quickTaskCommand: quicktask
+          # Hard-task command (0.9.0): the turn carrying `/hardtask` runs on
+          # the planning role's model — the same one-turn contract, pointed at
+          # the most capable tier: a task that needs deep reasoning, careful
+          # design, or multi-step planning. A model choice, NOT plan mode:
+          # /plan remains the only way to enter planning mode (the manager
+          # only ever reads the plan-mode controller). Text only (the executor
+          # refuses attachments for it; images belong to /readimage), and the
+          # next message routes normally again. Omitting the key uses the
+          # built-in 'hardtask'; an explicit '' disables the command and the
+          # gesture scan.
+          # hardTaskCommand: hardtask
           # Auto-delegation policy (0.3.0): off | balanced | eager.
           # Adds a system-prompt section telling the top-level agent to plan
           # and dispatch subagents instead of doing everything itself.

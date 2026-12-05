@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
      * test/packaging.test.mjs pins it equal to package.json, so a release that
      * forgets to bump both fails the suite instead of shipping a wrong banner.
      */
-    const VERSION = '0.7.2';
+    const VERSION = '0.9.1';
     /**
      * Registry path of this package. The scoped name is percent-encoded the
      * way npm serves scoped packuments.
@@ -72,6 +72,12 @@ window.__ModuleLoader__.load({
     const UPDATE_PACKAGE_PATH = '@darkbear9494%2fdsh-model-manager';
     const UPDATE_REGISTRY_DEFAULT = 'https://registry.npmjs.org';
     const UPDATE_FETCH_TIMEOUT_MS = 10_000;
+    /**
+     * POST endpoint the host half serves for the "Model check" panel. The browser
+     * half cannot import from lib/index.js, so the literal is repeated here and
+     * must stay byte-identical to CHECK_ROUTE_PATH there.
+     */
+    const CHECK_ROUTE_PATH = '/model-manager/api/check';
     /**
      * How long to wait for the session-scoped catalog before relying on the
      * global `remote.llm` directory alone. It is a bonus source (it carries
@@ -81,6 +87,10 @@ window.__ModuleLoader__.load({
 
     const en = {
       title: 'Model manager',
+      sectionConfig: 'Model configuration',
+      sectionConfigHint: 'Which models each role uses; the list order is the fallback order.',
+      sectionUsage: 'Usage',
+      sectionUsageHint: 'How work is picked, delegated and distributed across those roles.',
       summaryEmpty: 'No roles configured',
       summary: 'Model roles',
       help: 'Each role names the automatic route for that kind of work. To pin a role for a session, write for example “主模型请使用@kimi-k3.1-pro” or “Use @kimi-k3.1-pro as the main model” in the conversation.',
@@ -141,10 +151,52 @@ window.__ModuleLoader__.load({
       usageRequests: '{count} requests',
       usageEmpty: 'No usage reported for this session yet.',
       usageHint: 'Folded from the durable session log, so it survives a restart. Only attempts that reported an exact usage sample are counted, which is why a Turn where a model failed shows no line here.',
+      checkTitle: 'Model check',
+      checkSelect: 'Model to check',
+      checkRunning: 'Checking…',
+      checkRegistered: 'Registered',
+      checkAdvertised: 'Advertised',
+      checkModalities: 'Input modalities',
+      checkNoRoute: 'The host does not serve the check route (headless or older host half). Use the model_manager tool action "check" instead.',
+      checkInputEditor: 'Accepted input',
+      checkInputText: 'text',
+      checkInputImage: 'image',
+      checkInputInherit: 'Reset to provider default',
+      checkDeleteModel: 'Delete this model',
+      checkDeleteConfirm: 'Confirm delete?',
+      checkDeleteDefault: 'This model is the agent default — change the default model first, then delete it.',
+      checkDeleted: 'Deleted from cordis.patch.yml and removed from the model options ({count} role reference(s) cleaned).',
+      checkInputReadOnly: 'This provider\'s settings layout is not editable here.',
+      checkYamlHint: 'Edit YAML: under {ns} {path}, set models entries\' input (pi-ai) or inputModalities (deepseek) to [text, image].',
+      checkFreeHint: 'A probe sends one real text and one image request; each costs at most one output token.',
+      checkDeclaredTitle: 'Declared config (what DSH will send)',
+      checkDeclaredInputs: 'Declared input',
+      checkDeclaredSource: 'Source: {source}',
+      checkSourceEntry: 'the model entry',
+      checkSourceDefault: 'inherited provider default',
+      checkSourceUnknown: 'the adapter declares nothing',
+      checkConfigOnlyNote: 'This is what the config file says, not what the endpoint can do — confirm with a probe.',
+      probeSection: 'Probes (real requests, ≤1 token)',
+      probeRun: 'Probe all',
+      probeNotRun: 'not run',
+      probeOk: 'ok',
+      probeFailed: 'failed',
+      probeIgnored: 'image not counted',
+      probeSkipped: 'skipped',
+      probeReasonImageNotEnabled: 'image is not enabled in the config',
+      probeReasonNoAttachments: 'no attachment store in this composition',
+      probeReasonRouteUnresolved: 'the route could not be resolved',
+      checkSavedFile: 'Written to cordis.patch.yml — live now.',
+      checkSavedHint: 'These checkboxes write the provider\'s own patch config; no restart is needed.',
+      checkSavedInherited: 'Not set (inherits provider default: {modalities})',
     };
 
     const zh = {
       title: '模型管理器',
+      sectionConfig: '模型配置',
+      sectionConfigHint: '每个角色使用的模型；列表顺序即回退顺序。',
+      sectionUsage: '使用方式',
+      sectionUsageHint: '如何选择、委派与分发工作到这些角色。',
       summaryEmpty: '未配置角色',
       summary: '模型角色',
       help: '每个角色配置该类工作的自动路由。需要固定时会话内直接写“主模型请使用@kimi-k3.1-pro，理解模型用@glm-5.3-prime”，或使用英文 @model 指令。',
@@ -205,6 +257,44 @@ window.__ModuleLoader__.load({
       usageRequests: '{count} 次请求',
       usageEmpty: '这个会话还没有上报用量。',
       usageHint: '从持久会话日志折叠而来，重启后依然准确。只计入上报了精确 usage 样本的请求，因此某个 turn 发生模型失败切换时不会出现在这里。',
+      checkTitle: '模型检查',
+      checkSelect: '选择要检查的模型',
+      checkRunning: '正在检查…',
+      checkRegistered: '已注册',
+      checkAdvertised: '在目录中',
+      checkModalities: '输入模态',
+      checkNoRoute: '主机未提供检查接口（无 Web 服务或 host 半较旧）。可改用 model_manager 工具的 check 动作。',
+      checkInputEditor: '接受的输入',
+      checkInputText: '文本',
+      checkInputImage: '图像',
+      checkInputInherit: '恢复供应商默认',
+      checkDeleteModel: '删除此模型',
+      checkDeleteConfirm: '确认删除？',
+      checkDeleteDefault: '此模型为 Agent 默认模型——请先更改默认模型，再删除。',
+      checkDeleted: '已从 cordis.patch.yml 删除并从模型选项中移除（清理了 {count} 个角色引用）。',
+      checkInputReadOnly: '该供应商的设置布局不支持在此编辑。',
+      checkYamlHint: '请编辑 YAML：在 {ns} 的 {path} 下，将 models 条目的 input（pi-ai）或 inputModalities（deepseek）设为 [text, image]。',
+      checkFreeHint: '实测发送一次文本与一次图像真实请求，每次最多消耗 1 个输出 token。',
+      checkDeclaredTitle: '配置声明（DSH 据此发送内容）',
+      checkDeclaredInputs: '声明的输入',
+      checkDeclaredSource: '来源：{source}',
+      checkSourceEntry: '模型条目',
+      checkSourceDefault: '继承供应商默认',
+      checkSourceUnknown: '适配器未声明',
+      checkConfigOnlyNote: '这只是配置文件写了什么，不代表端点能力 —— 用实测确认。',
+      probeSection: '实测（真实请求，≤1 token）',
+      probeRun: '实测',
+      probeNotRun: '未测试',
+      probeOk: '通过',
+      probeFailed: '失败',
+      probeIgnored: '图像未被计入',
+      probeSkipped: '已跳过',
+      probeReasonImageNotEnabled: '配置未声明图像',
+      probeReasonNoAttachments: '此环境没有附件存储',
+      probeReasonRouteUnresolved: '路由无法解析',
+      checkSavedFile: '已写入 cordis.patch.yml，立即生效。',
+      checkSavedHint: '这些勾选直接写入该供应商的 patch 配置，无需重启。',
+      checkSavedInherited: '未设置（继承供应商默认：{modalities}）',
     };
 
     /** Styles reference only theme tokens, so light/dark switch with the host. */
@@ -364,6 +454,31 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-state-warn-primary)',
         fontSize: '0.78rem',
       },
+      // A collapsible section header: a full-width flex button (never a grid,
+      // so the structure suite's grid pin stays true), with the chevron as a
+      // separate span so the title itself stays a clean text node.
+      sectionHead: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '0.45rem',
+        width: '100%',
+        padding: '0.45rem 0.55rem',
+        borderRadius: 6,
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '0.9rem',
+        fontWeight: 600,
+        textAlign: 'left',
+        cursor: 'pointer',
+      },
+      sectionChevron: {
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '0.8rem',
+        lineHeight: 1,
+        minWidth: '0.8rem',
+      },
+      sectionHint: { margin: '0.35rem 0 0 0.15rem', fontSize: '0.76rem', color: 'var(--dsw-alias-label-secondary)' },
       updateBannerHead: { display: 'flex', alignItems: 'baseline', gap: '0.5rem', fontWeight: 600 },
       updateBannerText: { color: 'var(--dsw-alias-label-primary)', fontFamily: 'ui-monospace, monospace', overflowWrap: 'anywhere' },
       updateRecheck: {
@@ -414,6 +529,12 @@ window.__ModuleLoader__.load({
       // -- model catalog ------------------------------------------------------
       // Shared by every card render; invalidated when adapters change.
       let catalog = { status: 'loading', groups: [], failures: [], error: undefined };
+      /**
+       * Groups from the provider directory, retained across the session-catalog
+       * upgrade because they are the only source of each provider's
+       * `settingsNs` / `settingsPath` (the input-modality editor's layout hint).
+       */
+      let directoryGroups = [];
       const listeners = new Set();
       const publish = (next) => {
         catalog = next;
@@ -462,6 +583,13 @@ window.__ModuleLoader__.load({
               groups.push({
                 id: entry.provider,
                 name: label,
+                // The provider directory entry names the settings namespace and the
+                // path from that namespace's section root to this provider's
+                // profile. The input-modality editor needs both to find the write
+                // target; the session catalog does not carry them, which is why
+                // this half keeps the directory groups separately.
+                settingsNs: entry.settingsNs,
+                settingsPath: entry.settingsPath,
                 models: answer.value
                   .filter((model) => model !== null && typeof model === 'object' && typeof model.id === 'string')
                   .map((model) => ({
@@ -532,9 +660,13 @@ window.__ModuleLoader__.load({
         // usable even when the session catalog never settles.
         const directory = await directoryPromise;
         if (mine !== generation) return;
-        const directoryOk = Array.isArray(directory.groups) && directory.groups.length > 0;
+        // Kept separately because the session catalog upgrade below replaces
+        // `catalog.groups`, and only the directory groups carry `settingsNs` /
+        // `settingsPath`. The input editor prefers these when both sources exist.
+        directoryGroups = Array.isArray(directory.groups) ? directory.groups : [];
+        const directoryOk = directoryGroups.length > 0;
         if (directoryOk) {
-          publish({ status: 'ready', groups: directory.groups, failures: directory.failures ?? [], error: undefined });
+          publish({ status: 'ready', groups: directoryGroups, failures: directory.failures ?? [], error: undefined });
         }
 
         // Then let the session catalog upgrade the result: it is the only source
@@ -687,6 +819,726 @@ window.__ModuleLoader__.load({
       };
       const catalogue = () => catalog.groups.filter((g) => isObject(g) && Array.isArray(g.models));
 
+      // -- model check: layout and provider-form plumbing ----------------------
+      /**
+       * Which settings layout a provider namespace uses. Only two layouts are
+       * known to carry an input-modality field this card may write; anything
+       * else is read-only on purpose — guessing a field name would write a
+       * setting the adapter does not read, which looks saved but changes nothing.
+       */
+      const LAYOUT_BY_NS = { 'llm-pi-ai': 'pi-ai', 'llm-deepseek': 'deepseek' };
+      const layoutOf = (ns) => typeof ns === 'string'
+        && Object.prototype.hasOwnProperty.call(LAYOUT_BY_NS, ns) ? LAYOUT_BY_NS[ns] : 'unknown';
+
+      /** Navigate a plain snapshot object the way `schema.getPath` would. */
+      const readPathValue = (root, path) => {
+        if (!Array.isArray(path) || path.length === 0) return undefined;
+        let cursor = root;
+        for (const segment of path) {
+          if (cursor === null || typeof cursor !== 'object') return undefined;
+          cursor = cursor[String(segment)];
+        }
+        return cursor;
+      };
+
+      /**
+       * The provider's directory entry: namespace plus the path from that
+       * namespace's section root to the provider profile. Directory groups win
+       * when both catalog sources are present, because the session catalog does
+       * not carry either field.
+       *
+       * A config-declared pi-ai provider (a custom gateway typed by hand) has
+       * NO installed catalog, so the llm discovery refuses it — it never lands
+       * in `directoryGroups` even though it is fully configured and editable.
+       * The final fallback probes the known namespaces' own settings forms:
+       * when `llm-pi-ai`'s snapshot carries `providers.<id>`, that IS the
+       * provider profile, so the namespace and write path are exact. The probe
+       * is synchronous (a live snapshot read), so it also works before the
+       * form subscription has produced its first render.
+       */
+      const layoutFor = (provider) => {
+        const fromDirectory = directoryGroups.find((group) => isObject(group) && group.id === provider);
+        const fromCatalog = catalogue().find((group) => isObject(group) && group.id === provider);
+        const pick = (field) => {
+          const direct = fromDirectory?.[field];
+          if (field === 'settingsNs') {
+            return typeof direct === 'string' && direct !== ''
+              ? direct
+              : (typeof fromCatalog?.settingsNs === 'string' && fromCatalog.settingsNs !== '' ? fromCatalog.settingsNs : undefined);
+          }
+          return Array.isArray(direct) ? direct : (Array.isArray(fromCatalog?.settingsPath) ? fromCatalog.settingsPath : undefined);
+        };
+        const ns = pick('settingsNs');
+        if (ns !== undefined) return { ns, path: pick('settingsPath'), layout: layoutOf(ns) };
+        const probed = probeKnownNamespace(provider);
+        if (probed !== undefined) return probed;
+        return { ns: undefined, path: pick('settingsPath'), layout: 'unknown' };
+      };
+
+      /**
+       * Resolve a config-declared provider through the settings namespaces
+       * this card knows how to edit: `llm-pi-ai` stores every profile under
+       * `providers.<id>`, so a present object IS a match. Reading the form
+       * snapshot is safe outside React (it is a plain live read), and a form
+       * that has not loaded yet simply yields nothing — the next render after
+       * it lands re-probes.
+       */
+      const probeKnownNamespace = (provider) => {
+        if (typeof provider !== 'string' || provider === '') return undefined;
+        try {
+          const store = providerFormFor('llm-pi-ai');
+          const snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : undefined;
+          const value = isObject(snapshot?.value) ? snapshot.value : undefined;
+          const profile = readPathValue(value, ['providers', provider]);
+          if (profile !== null && typeof profile === 'object' && !Array.isArray(profile)) {
+            return { ns: 'llm-pi-ai', path: ['providers', provider], layout: 'pi-ai' };
+          }
+        } catch {
+          /* a broken form read must not break the layout lookup */
+        }
+        return undefined;
+      };
+
+      /**
+       * `configForms.get(ns)` for a provider namespace, bound once per namespace
+       * so the subscription identities stay stable across renders. A miss is not
+       * cached: the Host may serve a row's form a moment after the first render.
+       */
+      const EMPTY_FORM_STORE = {
+        form: undefined,
+        subscribe: () => () => {},
+        getSnapshot: () => undefined,
+      };
+      const providerForms = new Map();
+      let configFormsService;
+      const providerFormFor = (ns) => {
+        if (typeof ns !== 'string' || ns === '') return EMPTY_FORM_STORE;
+        const cached = providerForms.get(ns);
+        if (cached !== undefined) return cached;
+        try {
+          const form = typeof configFormsService?.get === 'function' ? configFormsService.get(ns) : undefined;
+          if (form === undefined || form === null || typeof form !== 'object') return EMPTY_FORM_STORE;
+          const store = {
+            form,
+            subscribe: typeof form.subscribe === 'function' ? form.subscribe.bind(form) : () => () => {},
+            getSnapshot: typeof form.getSnapshot === 'function' ? form.getSnapshot.bind(form) : () => undefined,
+          };
+          providerForms.set(ns, store);
+          return store;
+        } catch (error) {
+          console.warn(`[model-manager] provider settings form "${ns}": ${error?.message ?? error}`);
+          return EMPTY_FORM_STORE;
+        }
+      };
+
+      /** The modality field each known layout reads, in canonical order. */
+      const inputFieldOf = (layout) => (layout === 'deepseek' ? 'inputModalities' : 'input');
+      const canonicalModalities = (list) => ['text', 'image']
+        .filter((modality) => Array.isArray(list) && list.includes(modality));
+
+      /**
+       * The exact write operations for a new modality list, per layout and per
+       * target kind. An override is always written as ONE object-level set, so a
+       * second operation cannot race it into a half-written override object.
+       */
+      const modalityOps = (layout, settingsPath, model, target, next) => {
+        const base = Array.isArray(settingsPath) ? settingsPath.slice() : [];
+        const field = inputFieldOf(layout);
+        if (target.kind === 'entry') {
+          const entryPath = [...base, 'models', String(target.index)];
+          const ops = [{ op: 'set', path: [...entryPath, field], value: next }];
+          // Stock behaviour for llm-deepseek: an image budget without image input
+          // fails validation, so removing the modality removes both budgets too.
+          if (layout === 'deepseek' && !next.includes('image')) {
+            ops.push({ op: 'unset', path: [...entryPath, 'imagePixelBudget'] });
+            ops.push({ op: 'unset', path: [...entryPath, 'imageMaxBytes'] });
+          }
+          return ops;
+        }
+        return [{
+          op: 'set',
+          path: [...base, 'modelOverrides', model],
+          value: layout === 'pi-ai' ? { input: next } : { inputModalities: next },
+        }];
+      };
+
+      /**
+       * Provider groups for the check panel's select: directory-backed groups
+       * first, so the default option and every optgroup come from the source
+       * that carries `settingsNs` / `settingsPath`; session-catalog groups that
+       * carry neither follow. Deduped by id, directory order preserved.
+       */
+      const checkOptionGroups = () => {
+        const out = [];
+        const seen = new Set();
+        for (const group of [...directoryGroups, ...catalogue()]) {
+          if (!isObject(group) || typeof group.id !== 'string' || seen.has(group.id)) continue;
+          const models = (group.models ?? []).filter((entry) => isObject(entry) && typeof entry.id === 'string');
+          if (models.length === 0) continue;
+          seen.add(group.id);
+          out.push({ id: group.id, name: group.name, models });
+        }
+        return out;
+      };
+
+      /**
+       * Default selection for the check panel.
+       *
+       * `routes[0]` of whichever catalog source won the load race is not a safe
+       * default: once the session catalog upgrades the store, its first group is
+       * often a provider with no directory entry, and then the input editor has
+       * no `settingsNs` and renders read-only with '—' placeholders on first
+       * paint. The user's own configured routes do resolve, so they win — but
+       * only when the provider resolves to a settings namespace; the directory's
+       * first model follows, and the union catalog is the read-only last resort.
+       *
+       * `roles` is the plugin's own settings value (`{ main: { models: [...] } }`);
+       * it is optional so a page that supplied no form still gets a section.
+       */
+      const defaultCheckRoute = (roles) => {
+        const configured = isObject(roles) ? roles : {};
+        for (const role of ROLES) {
+          const route = firstRoute(configured[role]);
+          if (route === undefined) continue;
+          if (typeof route.provider !== 'string' || typeof route.model !== 'string') continue;
+          const layout = layoutFor(route.provider);
+          if (typeof layout.ns === 'string' && layout.ns !== '') {
+            return { provider: route.provider, model: route.model };
+          }
+        }
+        for (const group of directoryGroups) {
+          if (!isObject(group) || !Array.isArray(group.models)) continue;
+          const entry = group.models.find((candidate) => isObject(candidate) && typeof candidate.id === 'string');
+          if (entry !== undefined) return { provider: group.id, model: entry.id };
+        }
+        for (const group of catalogue()) {
+          const entry = (group.models ?? []).find((candidate) => isObject(candidate) && typeof candidate.id === 'string');
+          if (entry !== undefined) return { provider: group.id, model: entry.id };
+        }
+        return undefined;
+      };
+
+      /**
+       * "Model check" section: the config-declared block, two real probes and the
+       * input-modality editor. It needs neither the plugin's own form nor its
+       * config, so the card renders it even on a page that supplied no form.
+       * Every datum here is optional: the select degrades to empty, the editor to
+       * a read-only notice, and nothing throws (a throw blanks the whole card).
+       */
+      const buildCheckSection = (roles, writePlugin) => {
+        // Hooks first, unconditionally: a later guarded branch must not change
+        // the hook sequence between renders.
+        const [checkSel, setCheckSel] = React.useState('');
+        const [checkResult, setCheckResult] = React.useState(null);
+        const [textProbe, setTextProbe] = React.useState(null);
+        const [imageProbe, setImageProbe] = React.useState(null);
+        const [checkNote, setCheckNote] = React.useState(null);
+        const [editorNote, setEditorNote] = React.useState(null);
+        // The delete control arms on the first click and fires on the second,
+        // so one accidental click cannot remove a model entry.
+        const [deleteArmed, setDeleteArmed] = React.useState(false);
+
+        const selected = parseKey(checkSel) ?? defaultCheckRoute(roles);
+        const layoutInfo = selected === undefined ? { layout: 'unknown' } : layoutFor(selected.provider);
+        const editableLayout = layoutInfo.layout !== 'unknown' && typeof layoutInfo.ns === 'string';
+        const store = selected !== undefined && editableLayout ? providerFormFor(layoutInfo.ns) : EMPTY_FORM_STORE;
+        // Subscribed even when there is no form, with a stable fallback pair: the
+        // hook must run on every render for the reasons noted above.
+        const providerSnapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+        // The agent default model (row `agent-default-model`, every field
+        // volatile, so configForms serves it): deleting the route new sessions
+        // start on would leave the harness with a dangling default, so the
+        // delete control refuses it. Subscribed unconditionally with the same
+        // stable-fallback discipline; an unserved namespace simply never
+        // matches and deletion stays allowed.
+        const defaultModelStore = providerFormFor('agent-default-model');
+        const defaultModelSnapshot = React.useSyncExternalStore(
+          defaultModelStore.subscribe, defaultModelStore.getSnapshot);
+        const isDefaultModel = selected !== undefined
+          && isObject(defaultModelSnapshot?.value)
+          && defaultModelSnapshot.value.provider === selected.provider
+          && defaultModelSnapshot.value.model === selected.model;
+
+        const listText = (list) => (Array.isArray(list) && list.length > 0 ? list.join(', ') : '—');
+
+        /** The host's config read: `declared` is authoritative; `modalities` is its deprecated alias. */
+        const declared = !isObject(checkResult) ? undefined
+          : isObject(checkResult.declared) ? checkResult.declared
+            : Array.isArray(checkResult.modalities) ? { status: 'declared', modalities: checkResult.modalities }
+              : undefined;
+
+        const declaredInputsText = () => {
+          if (declared === undefined) return '—';
+          if (declared.status === 'declared') return listText(declared.modalities);
+          if (declared.status === 'unknown') return t('checkSourceUnknown');
+          if (declared.status === 'unresolved') {
+            const detail = typeof declared.detail === 'string' && declared.detail !== '' ? ` — ${declared.detail}` : '';
+            return `${t('probeReasonRouteUnresolved')}${detail}`;
+          }
+          return typeof declared.status === 'string' ? declared.status : '—';
+        };
+
+        /**
+         * One probe result normalized for a row. `phase` drives the chip; on
+         * `error` the host's detail is the LlmError code ("timeout", "empty
+         * stream", …), which is exactly what the row should show.
+         */
+        const readProbe = (probe) => {
+          if (!isObject(probe)) return undefined;
+          const status = typeof probe.status === 'string' ? probe.status : 'skipped';
+          if (status === 'ok') {
+            return { phase: 'ok', latencyMs: Number.isFinite(probe.latencyMs) ? probe.latencyMs : undefined };
+          }
+          if (status === 'error') {
+            return {
+              phase: 'error',
+              detail: typeof probe.detail === 'string' && probe.detail !== '' ? probe.detail : 'error',
+            };
+          }
+          // The endpoint accepted the request but never counted the image in
+          // its input — the gateway dropped it. Distinct from a refusal: the
+          // route must not be treated as image-capable even though it answers.
+          if (status === 'ignored') {
+            return {
+              phase: 'ignored',
+              detail: typeof probe.detail === 'string' && probe.detail !== '' ? probe.detail : t('probeIgnored'),
+            };
+          }
+          return {
+            phase: 'skipped',
+            reason: typeof probe.reason === 'string' ? probe.reason : undefined,
+            detail: typeof probe.detail === 'string' ? probe.detail : undefined,
+          };
+        };
+
+        const probeReasonText = (state) => {
+          switch (state?.reason) {
+            case 'image-not-enabled': return t('probeReasonImageNotEnabled');
+            case 'no-attachments': return t('probeReasonNoAttachments');
+            case 'route-unresolved': return t('probeReasonRouteUnresolved');
+            default:
+              return typeof state?.detail === 'string' && state.detail !== ''
+                ? state.detail : t('probeSkipped');
+          }
+        };
+
+        const probeChip = (state) => {
+          if (state === null || state === undefined) return { style: S.notice, text: t('probeNotRun') };
+          if (state.phase === 'running') return { style: S.notice, text: t('checkRunning') };
+          if (state.phase === 'ok') {
+            const latency = state.latencyMs === undefined ? '—' : String(state.latencyMs);
+            return { style: S.ok, text: `${t('probeOk')}（${latency} ms）` };
+          }
+          if (state.phase === 'error') {
+            return { style: S.error, text: `${t('probeFailed')}: ${state.detail ?? 'error'}` };
+          }
+          if (state.phase === 'ignored') {
+            return { style: S.warn, text: `${t('probeIgnored')}: ${state.detail ?? ''}` };
+          }
+          return { style: S.notice, text: `${t('probeSkipped')}: ${probeReasonText(state)}` };
+        };
+
+        /**
+         * One POST to the check route. `probes` omitted is the free config read;
+         * with probes the host sends one real request per modality. Never throws:
+         * the caller decides whether a failure belongs to its row or to the note.
+         */
+        const postCheck = async (probes) => {
+          if (selected === undefined) return undefined;
+          if (typeof fetch !== 'function') {
+            setCheckNote({ kind: 'warn', text: t('checkNoRoute') });
+            return undefined;
+          }
+          const payload = probes === undefined
+            ? { provider: selected.provider, model: selected.model }
+            : { provider: selected.provider, model: selected.model, probes };
+          try {
+            const response = await fetch(CHECK_ROUTE_PATH, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            if (response === undefined || response === null || response.ok !== true) {
+              let detail;
+              try {
+                const body = await response?.json?.();
+                if (isObject(body) && typeof body.error === 'string' && body.error !== '') detail = body.error;
+              } catch {
+                /* the failure body was not JSON; fall back to the status */
+              }
+              const status = response?.status;
+              return { error: detail ?? (status === 404 ? t('checkNoRoute') : `HTTP ${status ?? '(no status)'}`) };
+            }
+            let body;
+            try {
+              body = await response.json();
+            } catch (error) {
+              return { error: `unparseable response: ${error?.message ?? error}` };
+            }
+            return isObject(body) ? { body } : { error: 'unparseable response' };
+          } catch (error) {
+            return { error: error?.message ?? String(error) };
+          }
+        };
+
+        /** One click, everything: a single request carries the declared
+         * config AND both probes. The host runs the text ping as the image
+         * probe's baseline anyway, so this is two one-token generations at
+         * most (a text-only config may answer the image row through a direct
+         * endpoint probe at no extra llm call). The response seeds the
+         * declared block, both probe rows, and the model stays selected. */
+        const runProbes = async () => {
+          if (selected === undefined) return undefined;
+          setCheckNote(null);
+          if (typeof fetch !== 'function') {
+            setCheckResult(null);
+            setTextProbe(null);
+            setImageProbe(null);
+            setCheckNote({ kind: 'warn', text: t('checkNoRoute') });
+            return undefined;
+          }
+          setTextProbe({ phase: 'running' });
+          setImageProbe({ phase: 'running' });
+          const answer = await postCheck({ text: true, image: true });
+          if (answer === undefined) {
+            setTextProbe(null);
+            setImageProbe(null);
+            return undefined;
+          }
+          if (answer.error !== undefined) {
+            setTextProbe({ phase: 'error', detail: answer.error });
+            setImageProbe(null);
+            setCheckResult(null);
+            setCheckNote({ kind: 'err', text: answer.error });
+            return undefined;
+          }
+          const probes = isObject(answer.body?.probes) ? answer.body.probes : {};
+          setTextProbe(readProbe(probes.text)
+            ?? { phase: 'skipped', reason: undefined, detail: 'no probe in the response' });
+          setImageProbe(readProbe(probes.image)
+            ?? { phase: 'skipped', reason: undefined, detail: 'no probe in the response' });
+          // The same response carries the declared block's facts; one round
+          // trip renders everything.
+          setCheckResult(isObject(answer.body) ? answer.body : null);
+          return undefined;
+        };
+
+        // -- the input editor ---------------------------------------------------
+        // Built before the rows so the probe section can consume what it needs:
+        // whether image is live, and the single write path both the checkboxes
+        // and the enable-and-probe flow use.
+        const editorRows = [];
+        let editor = {
+          readable: false,
+          current: [],
+          savedArray: undefined,
+        };
+        try {
+          if (selected === undefined) {
+            // Nothing to edit until a model is advertised; the section itself
+            // still renders so the control is not invisible on a cold catalog.
+          } else if (!editableLayout) {
+            editorRows.push(h('span', { key: 'readonly', style: S.warn }, t('checkInputReadOnly')));
+            editorRows.push(h('span', { key: 'yaml', style: S.hint }, t('checkYamlHint', {
+              ns: layoutInfo.ns ?? '—',
+              path: Array.isArray(layoutInfo.path) ? JSON.stringify(layoutInfo.path) : '—',
+            })));
+          } else if (store.form === undefined || providerSnapshot === undefined
+            || providerSnapshot.status !== 'ready' || providerSnapshot.writable === false) {
+            editorRows.push(h('span', { key: 'readonly', style: S.notice }, t('checkInputReadOnly')));
+          } else {
+            const profile = readPathValue(providerSnapshot.value, layoutInfo.path);
+            const models = isObject(profile) && Array.isArray(profile.models) ? profile.models : [];
+            const index = models.findIndex((entry) => isObject(entry) && entry.id === selected.model);
+            // pi-ai refuses a `models` list and `modelOverrides` together, so a
+            // model missing from an explicit list has no legal write target.
+            const overridesLegal = layoutInfo.layout === 'deepseek' || models.length === 0;
+            const target = !isObject(profile) ? undefined
+              : index >= 0 ? { kind: 'entry', index }
+                : overridesLegal ? { kind: 'overrides' } : undefined;
+            if (target === undefined) {
+              editorRows.push(h('span', { key: 'readonly', style: S.notice }, t('checkInputReadOnly')));
+            } else {
+              const field = inputFieldOf(layoutInfo.layout);
+              const overrides = isObject(profile.modelOverrides) ? profile.modelOverrides : {};
+              const savedRaw = target.kind === 'entry'
+                ? models[target.index]?.[field]
+                : (isObject(overrides[selected.model]) ? overrides[selected.model][field] : undefined);
+              const savedArray = Array.isArray(savedRaw) ? savedRaw : undefined;
+              const saved = Array.isArray(savedRaw) ? canonicalModalities(savedRaw) : [];
+              const effectiveRaw = modelIn(selected.provider, selected.model)?.inputModalities;
+              const effective = Array.isArray(effectiveRaw) ? canonicalModalities(effectiveRaw) : [];
+              // An omitted field inherits the provider default, which every
+              // supported adapter documents as text-only — so toggling image on
+              // must produce [text, image], not [image].
+              const current = saved.length > 0 ? saved : (effective.length > 0 ? effective : ['text']);
+              const base = Array.isArray(layoutInfo.path) ? layoutInfo.path : [];
+              const entryPath = target.kind === 'entry' ? [...base, 'models', String(target.index)] : undefined;
+
+              /** The one write path: checkboxes and inherit both use it. */
+              const saveInput = async (ops) => {
+                setEditorNote(null);
+                try {
+                  const accepted = await store.form.mutate(ops, providerSnapshot.revision);
+                  setEditorNote(accepted
+                    ? { kind: 'ok', text: t('checkSavedFile') }
+                    : { kind: 'err', text: t('refused') });
+                  if (accepted) void loadCatalog();
+                  return accepted === true;
+                } catch (error) {
+                  setEditorNote({ kind: 'err', text: error?.message ?? String(error) });
+                  return false;
+                }
+              };
+
+              /**
+               * Remove this model from the provider's models list entirely.
+               *
+               * The op is an `unset` of the array index, which the settings
+               * domain SPLICES out (verified against dsh-settings' applyPathOp),
+               * so the entry disappears from `cordis.patch.yml` and — once the
+               * catalog reloads — from every model option that reads it: the
+               * check select, the role pickers, the stock Models page.
+               *
+               * A model still referenced by a role would otherwise survive as
+               * a "(not in catalog)" ghost in that role's options, so the same
+               * flow rewrites every referencing role's list without it. That
+               * write goes through the card's own form (`writePlugin`, the
+               * exact path the role editors use) and is skipped when no plugin
+               * form exists — with no form there are no roles to clean either.
+               */
+              const deleteModel = async () => {
+                setDeleteArmed(false);
+                setEditorNote(null);
+                if (target.kind !== 'entry') return undefined;
+                // The disabled control normally prevents this; the guard keeps
+                // a forced call (tests, stale closure) from stranding the
+                // default route new sessions start on.
+                if (isDefaultModel === true) return undefined;
+                const accepted = await saveInput([{ op: 'unset', path: entryPath }]);
+                if (accepted !== true) return undefined;
+                let cleaned = 0;
+                if (typeof writePlugin === 'function' && isObject(roles)) {
+                  for (const role of ROLES) {
+                    const list = Array.isArray(roles[role]?.models) ? roles[role].models : [];
+                    const kept = list.filter((route) => route === null || typeof route !== 'object'
+                      || route.provider !== selected.provider || route.model !== selected.model);
+                    if (kept.length === list.length) continue;
+                    try {
+                      await writePlugin([{ op: 'set', path: ['roles', role, 'models'], value: kept }]);
+                      cleaned += 1;
+                    } catch (error) {
+                      try {
+                        console.warn(`[model-manager] role cleanup after delete: ${error?.message ?? error}`);
+                      } catch { /* best effort */ }
+                    }
+                  }
+                }
+                setEditorNote({ kind: 'ok', text: t('checkDeleted', { count: cleaned }) });
+                void loadCatalog();
+                // The selection pointed at a model that no longer exists: drop
+                // it so every option list re-derives without the entry.
+                setCheckSel('');
+                setCheckResult(null);
+                setTextProbe(null);
+                setImageProbe(null);
+                setCheckNote(null);
+                return undefined;
+              };
+
+              const toggle = (modality, checked) => {
+                let next = current.slice();
+                if (checked === true) {
+                  if (!next.includes(modality)) next.push(modality);
+                } else {
+                  next = next.filter((item) => item !== modality);
+                }
+                const canonical = canonicalModalities(next);
+                // The supported layouts reject an empty list (min(1)), so the
+                // last checked box stays checked rather than clearing the field.
+                if (canonical.length === 0) return undefined;
+                return saveInput(modalityOps(layoutInfo.layout, layoutInfo.path, selected.model, target, canonical));
+              };
+              const checkbox = (modality, list) => {
+                const checked = list.includes(modality);
+                const disabled = checked && list.length === 1;
+                const label = t(modality === 'image' ? 'checkInputImage' : 'checkInputText');
+                return h('label', { key: modality, style: S.toggleRow },
+                  h('input', {
+                    type: 'checkbox',
+                    style: S.checkbox,
+                    checked,
+                    disabled,
+                    'aria-label': label,
+                    onChange: (event) => toggle(modality, event.target.checked === true),
+                  }),
+                  h('span', { style: S.notice }, label));
+              };
+
+              editor = {
+                readable: true,
+                current,
+                savedArray,
+              };
+
+              // The saved value is what the config file holds; an omitted field
+              // inherits the provider default, which is worth saying explicitly —
+              // and the effective row below is what DSH actually sends.
+              editorRows.push(h('span', { key: 'saved', style: S.notice },
+                savedArray === undefined
+                  ? t('checkSavedInherited', { modalities: listText(effective) })
+                  : `${t('current')}: ${saved.join(', ')}`));
+              editorRows.push(h('span', { key: 'effective', style: S.notice },
+                `${t('checkModalities')}: ${listText(effective)}`));
+              editorRows.push(h('div', { key: 'boxes', style: S.controls },
+                checkbox('text', current), checkbox('image', current)));
+              editorRows.push(h('span', { key: 'savedHint', style: S.hint }, t('checkSavedHint')));
+              if (layoutInfo.layout === 'pi-ai' && target.kind === 'entry') {
+                editorRows.push(h('button', {
+                  type: 'button',
+                  key: 'inherit',
+                  style: S.updateRecheck,
+                  disabled: savedArray === undefined,
+                  onClick: () => saveInput([{ op: 'unset', path: [...entryPath, 'input'] }]),
+                }, t('checkInputInherit')));
+              }
+              // Deleting a model entry is the one destructive write in the
+              // card, so it arms first: the label itself is the confirmation
+              // step, and any selection change disarms it again. The agent
+              // default model is refused outright — the notice says what it is
+              // instead of letting the delete strand new sessions.
+              if (target.kind === 'entry') {
+                editorRows.push(h('button', {
+                  type: 'button',
+                  key: 'delete',
+                  style: S.updateRecheck,
+                  disabled: isDefaultModel === true,
+                  'aria-label': deleteArmed === true ? t('checkDeleteConfirm') : t('checkDeleteModel'),
+                  onClick: () => (deleteArmed === true ? deleteModel() : setDeleteArmed(true)),
+                }, deleteArmed === true ? t('checkDeleteConfirm') : t('checkDeleteModel')));
+                if (isDefaultModel === true) {
+                  editorRows.push(h('span', { key: 'default-note', style: S.hint }, t('checkDeleteDefault')));
+                }
+              }
+              if (editorNote !== null) {
+                editorRows.push(h('span', { key: 'note', style: editorNote.kind === 'ok' ? S.ok : S.error },
+                  editorNote.text));
+              }
+            }
+          }
+        } catch (error) {
+          try {
+            console.warn(`[model-manager] input editor: ${error?.message ?? error}`);
+          } catch {
+            /* logging is best-effort */
+          }
+          editorRows.length = 0;
+          editorRows.push(h('span', { key: 'readonly', style: S.warn }, t('checkInputReadOnly')));
+        }
+
+        // -- option list --------------------------------------------------------
+        const optionNodes = checkOptionGroups().map((group) => h('optgroup', {
+          key: group.id,
+          label: group.name ?? group.id,
+        }, ...group.models.map((entry) => {
+          const modalities = Array.isArray(entry.inputModalities) && entry.inputModalities.length > 0
+            ? entry.inputModalities.join(',') : undefined;
+          const label = modalities === undefined
+            ? (typeof entry.name === 'string' && entry.name !== entry.id ? `${entry.name} — ${entry.id}` : entry.id)
+            : `${entry.id} · ${modalities}`;
+          return h('option', { key: routeKey(group.id, entry.id), value: routeKey(group.id, entry.id) }, label);
+        })));
+
+        // -- config-declared block ---------------------------------------------
+        const declaredRows = [];
+        if (isObject(checkResult)) {
+          declaredRows.push(h('span', { key: 'registered', style: S.notice },
+            `${t('checkRegistered')}: ${checkResult.registered === true ? '✓' : '✗'}`));
+          declaredRows.push(h('span', { key: 'advertised', style: S.notice },
+            `${t('checkAdvertised')}: ${checkResult.advertised === true ? '✓' : '✗'}`));
+          declaredRows.push(h('span', { key: 'inputs', style: S.notice },
+            `${t('checkDeclaredInputs')}: ${declaredInputsText()}`));
+          // Where the declared value comes from is read from the provider's own
+          // form, independently of the check response: a per-model entry often
+          // carries no field and simply inherits the provider default.
+          const sourceKey = editor.readable !== true
+            ? (declared?.status === 'unknown' ? 'checkSourceUnknown'
+              : declared?.status === 'unresolved' ? 'probeReasonRouteUnresolved' : 'checkSourceDefault')
+            : Array.isArray(editor.savedArray) ? 'checkSourceEntry'
+              : declared?.status === 'unknown' ? 'checkSourceUnknown' : 'checkSourceDefault';
+          declaredRows.push(h('span', { key: 'source', style: S.hint },
+            t('checkDeclaredSource', { source: t(sourceKey) })));
+          declaredRows.push(h('div', { key: 'note', style: S.warn }, t('checkConfigOnlyNote')));
+        }
+
+        // -- probe block --------------------------------------------------------
+        const textChip = probeChip(textProbe);
+        const imageChip = probeChip(imageProbe);
+        // Detection is detection: the ONE button beside the model select runs
+        // both probes, and the section never writes config — enabling image
+        // input happens in the editor below. The rows show whatever the host
+        // answered, including a direct endpoint verdict for a text-only config.
+        const probeRows = [
+          h('div', { key: 'text', style: S.controls },
+            h('span', { style: S.label }, t('checkInputText')),
+            h('span', { style: textChip.style }, textChip.text)),
+          h('div', { key: 'image', style: S.controls },
+            h('span', { style: S.label }, t('checkInputImage')),
+            h('span', { style: imageChip.style }, imageChip.text)),
+        ];
+
+        const selectedKey = selected === undefined ? '' : routeKey(selected.provider, selected.model);
+        return h('div', {
+          key: 'model-check',
+          role: 'group',
+          'aria-label': t('checkTitle'),
+          style: S.root,
+        },
+        // No inner title: the collapsible section header above carries it.
+        h('span', { style: S.hint }, t('checkSelect')),
+        h('div', { style: S.controls },
+          h('select', {
+            style: S.select,
+            value: selectedKey,
+            'aria-label': t('checkSelect'),
+            onChange: (event) => {
+              setCheckSel(event.target.value);
+              setCheckResult(null);
+              setTextProbe(null);
+              setImageProbe(null);
+              setCheckNote(null);
+              setEditorNote(null);
+              setDeleteArmed(false);
+            },
+          },
+          h('option', { key: '', value: '' }, t('checkSelect')),
+          ...optionNodes),
+          // 实测 lives directly beside the model it tests; the old separate
+          // "check" button is gone — its facts ride along in the probe
+          // response, and the current config is already displayed below.
+          h('button', {
+            type: 'button',
+            key: 'probe-run',
+            style: S.updateRecheck,
+            disabled: selected === undefined
+              || textProbe?.phase === 'running' || imageProbe?.phase === 'running',
+            'aria-label': t('probeRun'),
+            onClick: () => runProbes(),
+          }, t('probeRun'))),
+        // One cost hint in the whole section.
+        h('span', { style: S.hint }, t('checkFreeHint')),
+        checkNote === null ? null : h('div', { style: checkNote.kind === 'warn' ? S.warn : S.error }, checkNote.text),
+        declaredRows.length === 0 ? null : h('div', { style: S.row, 'aria-label': t('checkDeclaredTitle') },
+          h('span', { style: S.label }, t('checkDeclaredTitle')),
+          ...declaredRows),
+        h('div', { style: S.row, 'aria-label': t('probeSection') },
+          h('span', { style: S.label }, t('probeSection')),
+          ...probeRows),
+        h('div', { style: S.row, 'aria-label': t('checkInputEditor') },
+          h('span', { style: S.label }, t('checkInputEditor')),
+          ...editorRows));
+      };
+
       // -- card ---------------------------------------------------------------
       /**
        * Shared per-namespace form, for surfaces that are handed no `form` prop.
@@ -707,6 +1559,44 @@ window.__ModuleLoader__.load({
         const shared = React.useSyncExternalStore(settingsSubscribe, settingsGetSnapshot);
         const update = React.useSyncExternalStore(subscribeUpdate, getUpdateSnapshot, getUpdateSnapshot);
         const [status, setStatus] = React.useState(null);
+        // The three collapsible sections: 模型配置 / 使用方式 / 模型检查.
+        // Collapsed by default — the card reads as a compact overview, and
+        // each header unfolds exactly the group the user came for.
+        const [openSections, setOpenSections] = React.useState({
+          config: false, usage: false, check: false,
+        });
+
+        /**
+         * One collapsible section: a full-width header button (chevron +
+         * title + optional hint) that toggles the body. The header carries
+         * `aria-expanded`, and the body renders only while open — a folded
+         * section removes its controls from the tree entirely, so nothing
+         * inside needs to know it is hidden.
+         */
+        const collapsible = (key, titleKey, hintKey, children) => {
+          const open = openSections[key] === true;
+          return h('div', { key: `section-${key}` }, [
+            h('button', {
+              type: 'button',
+              key: 'head',
+              style: S.sectionHead,
+              'aria-label': t(titleKey),
+              'aria-expanded': open,
+              onClick: () => setOpenSections((current) => ({
+                ...current,
+                [key]: current[key] !== true,
+              })),
+            },
+            h('span', { key: 'chevron', style: S.sectionChevron, 'aria-hidden': true },
+              open === true ? '▾' : '▸'),
+            h('span', { key: 'title' }, t(titleKey))),
+            ...(open === true
+              ? [hintKey === undefined ? null : h('span', { key: 'hint', style: S.sectionHint }, t(hintKey))]
+                .filter(Boolean)
+                .concat(children)
+              : []),
+          ]);
+        };
         const view = props?.view;
         const form = props?.form ?? settingsForm;
         const snapshot = props?.form?.state ?? shared;
@@ -727,21 +1617,12 @@ window.__ModuleLoader__.load({
           return parts.length > 0 ? parts.join(' · ') : t('summaryEmpty');
         };
 
-        if (view === 'summary') {
-          // The row-list render passes no `form`, so there is nothing to
-          // summarise; render nothing and let the row's own description stand
-          // rather than claiming no roles are configured.
-          if (snapshot === undefined) return null;
-          return h('span', { style: S.summary }, summary());
-        }
-        if (snapshot === undefined) {
-          // A page render without a form cannot read or write. Say so instead of
-          // sitting on a misleading "loading" state.
-          return h('div', { style: S.warn }, t('noForm'));
-        }
-        if (snapshot.status === 'unavailable') return h('div', { style: S.warn }, t('unavailable'));
-
-        const ready = snapshot.status === 'ready' && snapshot.writable !== false;
+        // Built before the early returns on purpose: the section needs neither the
+        // plugin's own form nor its config, and keeping the hook sequence
+        // unconditional is what lets it render on a page that supplied no form.
+        // `write` is passed in for the delete flow's role cleanup: it is the
+        // SAME write path the role editors use, so a deleted model leaves no
+        // "(not in catalog)" ghost behind in any role's model options.
         const write = async (ops) => {
           setStatus(null);
           try {
@@ -751,6 +1632,43 @@ window.__ModuleLoader__.load({
             setStatus({ kind: 'err', text: error?.message ?? String(error) });
           }
         };
+        let checkSection = null;
+        try {
+          checkSection = buildCheckSection(roles, write);
+        } catch (error) {
+          try {
+            console.warn(`[model-manager] model check section: ${error?.message ?? error}`);
+          } catch {
+            /* logging is best-effort */
+          }
+          checkSection = h('div', {
+            style: S.row,
+            'aria-label': t('checkTitle'),
+          }, h('span', { style: S.label }, t('checkTitle')));
+        }
+
+        if (view === 'summary') {
+          // The row-list render passes no `form`, so there is nothing to
+          // summarise; render nothing and let the row's own description stand
+          // rather than claiming no roles are configured.
+          if (snapshot === undefined) return null;
+          return h('span', { style: S.summary }, summary());
+        }
+        if (snapshot === undefined) {
+          // A page render without a form cannot read or write the roles, but the
+          // model check does not depend on them: the warning and the section
+          // both render, so a configForms timing problem cannot hide the check.
+          return h('div', { style: S.root },
+            h('div', { key: 'noform', style: S.warn }, t('noForm')),
+            collapsible('check', 'checkTitle', undefined, [checkSection]));
+        }
+        if (snapshot.status === 'unavailable') {
+          return h('div', { style: S.root },
+            h('div', { key: 'unavailable', style: S.warn }, t('unavailable')),
+            collapsible('check', 'checkTitle', undefined, [checkSection]));
+        }
+
+        const ready = snapshot.status === 'ready' && snapshot.writable !== false;
 
         /** The role's configured routes, normalized and order-preserving. */
         const roleModels = (role) => {
@@ -999,10 +1917,14 @@ window.__ModuleLoader__.load({
           updateBanner,
           h('p', { style: S.help }, t('help')),
           enableToggle,
-          ...ROLES.map((role) => row(role)),
-          pickControl,
-          delegationControl,
-          modeControl,
+          // The card is three collapsible sections: what models each role
+          // uses (模型配置), how work is routed across them (使用方式), and
+          // the independent endpoint check (模型检查).
+          collapsible('config', 'sectionConfig', 'sectionConfigHint',
+            ROLES.map((role) => row(role))),
+          collapsible('usage', 'sectionUsage', 'sectionUsageHint',
+            [pickControl, delegationControl, modeControl]),
+          collapsible('check', 'checkTitle', undefined, [checkSection]),
           ...notices);
       }
 
@@ -1151,6 +2073,7 @@ window.__ModuleLoader__.load({
       // apply time, well before the user can navigate to the page, so the card's
       // first render already sees it.
       safely('settings form', () => ctx.inject(['configForms'], (scoped) => {
+        configFormsService = scoped.configForms;
         settingsForm = safely('settings form get', () => scoped.configForms.get(ROW_NS));
         if (settingsForm !== undefined) {
           if (typeof settingsForm.subscribe === 'function') settingsSubscribe = settingsForm.subscribe.bind(settingsForm);

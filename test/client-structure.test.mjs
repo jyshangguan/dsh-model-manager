@@ -323,7 +323,21 @@ const cardState = {
 const layoutChecks = [];
 let cardTree;
 try {
-  cardTree = card({ form: { state: cardState, mutate: async () => true } });
+  // The card's sections are collapsed by default; a structure test asserts
+  // on their CONTENT, so this render forces them open — the same stub
+  // override the usage panel already uses, scoped to the section state.
+  const previousUseState = reactStub.useState;
+  reactStub.useState = (initial) => {
+    if (typeof initial === 'object' && initial !== null && 'config' in initial) {
+      return [{ config: true, usage: true, check: true }, () => {}];
+    }
+    return [initial, () => {}];
+  };
+  try {
+    cardTree = card({ form: { state: cardState, mutate: async () => true } });
+  } finally {
+    reactStub.useState = previousUseState;
+  }
 } catch (error) {
   layoutChecks.push(['card renders a populated role without throwing', false, String(error?.message ?? error)]);
 }
@@ -422,6 +436,86 @@ console.log('\n9. theme tokens');
 console.log(`${invented.length === 0 ? 'PASS' : 'FAIL'}  every theme token used is published by Theme.listTokens`);
 if (invented.length > 0) console.log(`        invented: ${[...new Set(invented)].join(', ')}`);
 invented.length === 0 ? passed++ : failed++;
+
+// ---- 10. model check section ----------------------------------------------
+// The check panel needs neither this plugin's config nor its form, so it lives
+// inside the same card but outside the form-dependent branch. These assertions
+// pin that placement: present in a normal render, and still present in the
+// no-form render that must keep showing the warning.
+console.log('\n10. model check section');
+const sectionChecks = [];
+
+const checkSectionNode = nodes.find((n) => String(n.props?.['aria-label'] ?? '') === 'dsh-model-manager.checkTitle');
+sectionChecks.push(['the settings card carries a model check section',
+  checkSectionNode !== undefined, 'aria-label dsh-model-manager.checkTitle']);
+
+// A page that supplied no form: the card must warn AND still render the check
+// section beneath it. `shared` would normally provide the snapshot, so this ctx
+// makes `configForms.get` miss for this plugin's own namespace.
+const noFormRegistrations = [];
+const noFormCtx = {
+  effect: (fn) => { fn(); return () => {}; },
+  inject: (deps, cb) => {
+    const scoped = Object.create(noFormCtx);
+    for (const dep of deps) {
+      scoped[dep] = dep === 'configForms' ? { get: () => undefined, whileServed: () => undefined } : services[dep];
+    }
+    return cb(scoped);
+  },
+  locale: { register: () => () => {}, bind: (ns) => (key) => `${ns}.${key}` },
+  slots: {
+    inject: (name, cb) => (name === 'settings.section' ? cb() : () => {}),
+    register: (options, Component) => { noFormRegistrations.push({ options, Component }); return () => {}; },
+  },
+  remote: {
+    $on: () => () => {},
+    session: { modelCatalog: async () => ({ ok: true, value: { groups: [], failures: [] } }) },
+    llm: {
+      listConfigurableProviders: async () => ({
+        ok: true,
+        value: [{ provider: 'pku-corpus', displayName: 'PKU', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'pku-corpus'] }],
+      }),
+      discoverModels: async () => ({ ok: true, value: [{ id: 'qwen3.8-flash', inputModalities: ['text'] }] }),
+    },
+  },
+};
+exported.apply(noFormCtx);
+await new Promise((r) => setTimeout(r, 30));
+
+const noFormCard = noFormRegistrations.find((r) => r.options?.id === 'model-manager')?.Component;
+let noFormJson = '';
+try {
+  // The check section must be open for its controls to appear in the JSON.
+  const previousUseState = reactStub.useState;
+  reactStub.useState = (initial) => {
+    if (typeof initial === 'object' && initial !== null && 'config' in initial) {
+      return [{ config: false, usage: false, check: true }, () => {}];
+    }
+    return [initial, () => {}];
+  };
+  try {
+    noFormJson = JSON.stringify(noFormCard === undefined ? null : noFormCard(undefined));
+  } finally {
+    reactStub.useState = previousUseState;
+  }
+} catch (error) {
+  noFormJson = `threw: ${error?.message ?? error}`;
+}
+sectionChecks.push(['the no-form render keeps the warning',
+  noFormJson.includes('dsh-model-manager.noForm')]);
+sectionChecks.push(['the no-form render still shows the check section',
+  noFormJson.includes('dsh-model-manager.checkTitle')]);
+sectionChecks.push(['the check section offers the one-click probe control',
+  noFormJson.includes('dsh-model-manager.probeRun')
+    && !noFormJson.includes('dsh-model-manager.checkRun')]);
+sectionChecks.push(['the check select is fed by the catalog with modalities in the label',
+  noFormJson.includes('qwen3.8-flash · text')]);
+
+for (const [label, ok, detail] of sectionChecks) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
+  if (!ok && detail !== undefined) console.log(`        ${detail}`);
+  ok ? passed++ : failed++;
+}
 
 console.log('\nRESULT: ' + (failed === 0 ? 'PASS' : `FAIL (${failed})`));
 console.log(`TALLY: ${passed} passed, ${failed} failed`);
