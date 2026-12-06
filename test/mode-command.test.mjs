@@ -5,7 +5,7 @@
  * commands and become sticky session MODES. The first gesture LATCHES a
  * per-session mode — this turn and every later top-level turn routes on the
  * command's role (execution / planning) until the mode is turned off: by the
- * composer mode button (which drives the same command handler through
+ * composer mode chip (which drives the same command handler through
  * `commands.execute`), by `/<name> off`, or by switching to the other mode.
  * `/readimage` stays one-turn: it owns its own turn and the mode latches
  * behind it.
@@ -687,7 +687,7 @@ console.log('\n--- G. the surfaces: report, routes, cheat sheet, logs ---');
   const routes = await tool.execute({ action: 'routes' });
   check('G2  routes describes the mode switch contract',
     routes.includes('/quicktask — switches the session to the execution role')
-      && routes.includes('until the mode is turned off (the composer mode button or /quicktask off'),
+      && routes.includes('until the mode is turned off (the composer mode chip or /quicktask off'),
     routes.split('\n').find((line) => line.startsWith('Quick-task')) ?? '(no line)');
   check('G3  routes keeps readimage one-turn wording',
     routes.includes('the turn carrying it runs on the vision role (one turn only'),

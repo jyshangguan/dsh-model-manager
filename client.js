@@ -2181,10 +2181,12 @@ window.__ModuleLoader__.load({
       // owns both the latch (a durable `model-manager/mode` log event) and the
       // folded `modelManagerMode` projection; this half is only a reader plus
       // one command call — the same division of labour as the plan chip it sits
-      // beside. One button covers the whole cycle Normal → Quick → Hard →
-      // Normal, and its label is the mode the session is actually in, read from
-      // the projection rather than from local optimism: the Host is the only
-      // writer, so a click shows up here when (and only when) it took effect.
+      // beside. Like the plan chip it is an EXIT control: it renders only while
+      // a quick/hard mode is latched, its label is the mode the session is
+      // actually in (read from the projection, not from local optimism), and a
+      // click turns that mode off — a mode is entered by typing the command,
+      // never by this chip. The Host is the only writer, so a click shows up
+      // here when (and only when) it took effect.
       //
       // Config comes from the same `configForms` snapshot the settings card
       // reads, so the chip can never advertise a mode the config has disabled.

@@ -5,7 +5,7 @@
  * role as a STICKY MODE (0.10.0) — no longer a one-turn command. The message
  * carrying the gesture runs on the planning tier, and every later top-level
  * turn of that session does too, until the mode is turned off (the composer
- * mode button, or `/hardtask off`). A composer-picked model is handed back
+ * mode chip, or `/hardtask off`). A composer-picked model is handed back
  * when the mode ENDS, not at the end of its first turn. It exists for the
  * request that needs the most capable model the profile has — a root-cause
  * investigation, an architecture decision, a research-and-synthesize task.

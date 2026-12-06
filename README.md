@@ -31,8 +31,9 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-The latest npm release is **0.7.2**; GitHub `main` is already **0.10.0**, so the GitHub and
-working-copy forms are how you get the current code. Use the profile your app actually boots:
+The latest npm release and GitHub `main` are both **0.10.0**, so `@latest`, the GitHub form and a
+working copy all give you the current code — no build step, and the registry tarball is the same
+tree that `main` holds. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
 wrong profile is invisible. The Plugins page **Add plugin** field accepts the same four forms
 (package name, `github:…` or an `https://github.com/…` URL, absolute directory, local `.tgz`).
@@ -250,7 +251,7 @@ is turned off.
   messages included, with the command's force authority (failover walks that role's chain). A
   message pin applies again the moment the mode is off.
 - **Leaving.** `/<name> off` (the bare word on the token's own line; `off` works even with the
-  manager disabled or the role empty, and is idempotent), the **mode button** in the composer
+  manager disabled or the role empty, and is idempotent), the **mode chip** in the composer
   (below), or switching sessions. `agent/disposed` cleans the live state.
 - **Durable.** Every change appends a `model-manager/mode` event; the `modelManagerMode`
   projection folds it, so the mode **survives restart and resume** (a new conversation always
@@ -342,7 +343,7 @@ Names are trimmed, lowercased, and must be kebab-case starting with a letter
 (`[a-z][a-z0-9]*(-[a-z0-9]+)*`); an invalid name warns and disables the feature. A Settings save
 re-registers the command under the new name immediately. All three register even with
 `enabled: false` (only the model switch stops; `off` still works); the refusals live in the
-handler. The mode button needs no configuration of its own — it reads the same names and roles.
+handler. The mode chip needs no configuration of its own — it reads the same names and roles.
 
 ## Planning skills and /autoplan
 
@@ -421,7 +422,7 @@ The read-only `model_manager` tool has five actions:
 
 | Action | Returns |
 | --- | --- |
-| `report` (default) | A `Top-level agents` table (session, role, model, reason, live status, composer/default origin), active message pins, planning-skill and one-turn-command triggers, then the per-subagent table (child, role, model, reason, status, label) and subagent-only totals by role/model. Carries an update line only when a newer release exists. |
+| `report` (default) | A `Top-level agents` table (session, role, model, reason, live status, composer/default origin), active message pins, planning-skill, one-turn-command and latched-mode triggers, then the per-subagent table (child, role, model, reason, status, label) and subagent-only totals by role/model. Carries an update line only when a newer release exists. |
 | `routes` | Role table (effective models, `note`), shared `pick`, mode, live directives with Chinese/English examples, auto-delegation level, planning-skill list, the turn commands (one-turn `/readimage`, mode `/quicktask`+`/hardtask`), autoplan registration, routing transport, update status, the allow-list audit with YAML for unlisted routes, the vision image-capability check, and the first 8 keywords of each list. |
 | `usage` | Request and subagent counts per role/model across the whole process, including top-level turns. |
 | `client` | Whether the Host composed the Web client half into the browser boot graph, the bundle route, and the graph revision. Use it when the settings card does not appear. |
@@ -744,7 +745,7 @@ when neither resolves.
 | `update` | 58 | Version parsing/comparison, config normalization, the check end-to-end with mocked fetch, status lines, log levels, scheduling, and volatile re-arm. |
 | `edge` | 557 | Hostile configs, keyword anchoring, the prefix rule, `[]`-disables vs absent-defaults, the pick migration, rotation/ownership rules, volatile reload, every reason string, report/usage/routes output, allow-list YAML round-trip. |
 | `failover` | 30 | The chain and every guard (terminal codes, downstream passthrough, per-step cap, round-robin wrap, single-model/disabled roles) and per-(session, role) cursor isolation. |
-| `client-structure` | 69 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly four surfaces (settings card, usage, update chip, composer mode chip), drives the settings form, renders usage, and pins the mode chip's cycle, guards, failures, locale, and tokens. |
+| `client-structure` | 69 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly four surfaces (settings card, usage, update chip, composer mode chip), drives the settings form, renders usage, and pins the mode chip's exit behaviour, guards, failures, locale, and tokens. |
 | `client-diagnostic` | 17 | Every branch of `model_manager` action `client`, including a bundle the Host will not serve and one serving the wrong id. |
 | `usage-projection` | 57 | The five projections under their own keys (usage, selection, planning skill, directives, quick/hard mode), the per-session usage fold (bucket sums, unsafe-count refusal, stream recovery, per-route attribution, immutability, schema rejection), and the mode fold. |
 | `directive-parser` | 52 | Chinese/English role-first/mention-first parsing, all aliases, keep/clear gestures, exclusions, patch folding, provider-qualified splitting, and catalog resolution cases. |
@@ -812,4 +813,4 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.8.1** — Model check redesigned after feedback: the declared config and the endpoint's actual capability are reported separately (a config that says text-only no longer masquerades as a verdict), the one-token ping is fixed (`INVALID_PREPARED_CALL`), and a real **image probe** tests what the endpoint accepts — reading each stream to its terminal chunk so a provider refusal is a failure carrying the gateway's message, not a false ok, and falling back to a **direct gateway probe** (live settings profile + resolved credential) so a text-only-declared model still gets an honest image verdict with no config change. ONE **实测** button beside the model select runs everything (the separate free-read button is gone; its facts ride along in the probe response); detection never writes config; the probe image is 16×16 because the qwen-omni family rejects sides ≤10px; and a request that succeeds without counting the image is reported as **ignored** (the gateway dropped it — observed on glm-5), so a silent-drop route is never configured as image-capable. Saves are stated to land in `cordis.patch.yml`, live without a restart, and a custom model entry can be deleted straight from the card (role references cleaned). Config-declared pi-ai providers (custom gateways the llm discovery refuses) resolve their settings layout through the provider form itself, so their editors work too.
 - **0.9.0** — `/hardtask`, the one-turn command's capable end (planning, text only): the turn carrying it runs on the planning role's model — the profile's most capable tier — for one turn only, then routing returns to normal. A model choice, not a mode: `/plan` remains the only way to enter plan mode, and the manager only ever reads the plan-mode controller. Precedence `/readimage` > `/hardtask` > `/quicktask` when one message carries two tokens; `strategy.hardTaskCommand` configures or disables it like its siblings.
 - **0.10.0** — `/quicktask` and `/hardtask` become sticky session **modes**: the first message carrying the token switches every later turn of the session to the execution / planning role until it is turned off — by the **mode chip** that appears in the composer's bottom tool row (`conversation.input.left`, beside the plan chip) only while the mode is on, by `/<name> off`, or by latching the other mode. A bare `/<name>` latches without sending a message. The mode is durable (`model-manager/mode` log events + the `modelManagerMode` projection): it survives restart and resume, a new conversation starts normal, and the remembered composer pick is handed back once, at mode exit. `/readimage` stays one-turn and still wins its own turn. Trigger `mode:quick` / `mode:hard`, a `Quick/Hard mode:` report block, routes/cheat-sheet wording, and a new `mode-command` suite (103 assertions) beside the rewritten command suites.
-- **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still serves 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.
+- **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still served 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.

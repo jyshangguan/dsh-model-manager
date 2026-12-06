@@ -590,8 +590,8 @@ await new Promise((r) => setTimeout(r, 20));
 const modeRegistration = modeRegistrations.find((r) => r.options?.name === 'conversation.input.left');
 const ModeButton = modeRegistration?.Component ?? (() => null);
 
-// Two roles with one model each: the configuration in which every mode can be
-// latched, so the cycle below is the documented Normal → Quick → Hard → Normal.
+// Two roles with one model each: the configuration in which either mode can be
+// latched, so the chip renders for both labels.
 const MODE_CONFIG = {
   enabled: true,
   strategy: { mode: 'hybrid', quickTaskCommand: 'quicktask', hardTaskCommand: 'hardtask' },

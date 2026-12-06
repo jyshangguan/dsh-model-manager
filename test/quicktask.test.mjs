@@ -5,7 +5,7 @@
  * role as a STICKY MODE (0.10.0) — no longer a one-turn command. The message
  * carrying the gesture runs on the execution tier, and every later top-level
  * turn of that session does too, until the mode is turned off (the composer
- * mode button, or `/quicktask off`). A composer-picked model is handed back
+ * mode chip, or `/quicktask off`). A composer-picked model is handed back
  * when the mode ENDS, not at the end of its first turn.
  *
  * The mode machinery is the shared turn-command path, so this suite pins the
