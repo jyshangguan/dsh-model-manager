@@ -1,13 +1,14 @@
 /**
- * Pin × one-turn-command interaction suite for @darkbear9494/dsh-model-manager.
+ * Pin × command interaction suite for @darkbear9494/dsh-model-manager.
  *
  * The merge brought two features together that neither side had tested in
  * combination:
  *   - message-authored @model directives (session-persistent role pins, parsed
  *     by `modelDirectivesInMessages`, resolved by `candidateForAgent`), and
- *   - the one-turn commands `/readimage` (vision role) and `/quicktask`
- *     (execution role), bound per turn by `commandGestureInMessages` /
- *     `noteCommandGesture` and expired by `endCommandTurn`.
+ *   - the commands `/readimage` (vision role, one turn), `/quicktask`
+ *     (execution role) and `/hardtask` (planning role) — the last two are
+ *     STICKY MODES since 0.10.0, latched by `noteCommandGesture` and dropped
+ *     at mode exit (`/name off`, or the session's disposal).
  *
  * The merged contract this suite pins: the COMMAND decides which role a turn
  * runs on; the PIN decides which model that role uses. A pinned role therefore
@@ -16,13 +17,15 @@
  * on another role. Pins suppress failover (`onRequestError`'s `seen.pinned` /
  * `directiveForRole` guard); an unpinned commanded turn keeps its role's
  * failover chain. Under the new policy a composer hand-pick no longer vetoes
- * routing — `endCommandTurn` hands the pick back to the UI, but the next plain
- * turn routes by role again.
+ * routing — the mode hands the pick back when it ENDS, but the next plain turn
+ * routes by role again. A latched mode outranks plan mode, planning skills and
+ * message pins for the session's turns (mode turns are forced), and the pin
+ * answers again once the mode is off.
  *
  * The harness reuses the engine-driving pattern of message-directives.test.mjs
  * (catalog service, projection fold, claim/pre-step/request/request-error seams)
  * and the command pattern of readimage/quicktask.test.mjs (commands service,
- * `followup` capture, turn-keyed claim/pre-step). It asserts on real `select`
+ * `followup` capture, claim/pre-step latches). It asserts on real `select`
  * events, log reason text and the model_manager report/usage surfaces — never
  * on tautologies.
  *
@@ -341,25 +344,38 @@ console.log('\n--- 2. main pin + /quicktask: the command switches role, the main
   eq('2.1 the main pin is selected on its own turn', a.selections.at(-1), MPIN);
   h.commit(a, pinMsg);
 
-  // /quicktask commands the EXECUTION role; the main pin must not leak into it.
+  // /quicktask switches the session to the EXECUTION role; the main pin must
+  // not leak into it, and the latched mode keeps that role on every later turn.
   h.claim(a, userText('/quicktask rename this variable'), 2);
   eq('2.2 the commanded turn switches to the execution role route', a.selections.at(-1), EXEC);
   check('2.3 the execution turn did NOT ride the main pin', a.current?.model !== MPIN.model,
     JSON.stringify(a.current));
-  hasLog(h, 'info', 'selected pku-corpus/execution-tier', '(execution)', 'command:quicktask');
+  hasLog(h, 'info', 'selected pku-corpus/execution-tier', '(execution)', 'mode:quick');
   await h.request(a, { ...EXEC }, 2, 1);
   const reportMid = await h.report();
   check('2.4 the main pin survives the execution command (not consumed)',
     reportMid.includes('main=@pku-corpus/main-pinned'), reportMid.slice(0, 400));
-  check('2.5 the report shows the quick-task command trigger',
-    reportMid.includes('Quick-task command:') && reportMid.includes('→ /quicktask'), reportMid.slice(0, 400));
+  check('2.5 the report shows the latched quick mode, not a command trigger',
+    reportMid.includes('Quick/Hard mode:') && reportMid.includes('→ quick')
+      && !reportMid.includes('Quick-task command:'), reportMid.slice(0, 400));
 
-  // The next plain turn returns to the pinned main model.
+  // While the mode is latched the pinned main role does NOT take the session
+  // back: a mode turn is forced, so the mode role wins until the mode is off.
+  const beforePlain = a.selections.length;
   h.claim(a, userText('back to the real work'), 3);
-  eq('2.6 the next plain turn returns to the pinned main model', a.selections.at(-1), MPIN);
-  routeEq('2.7 the plain turn rides the main pin', a.current, MPIN);
-  eq('2.8 the full selection sequence is main-pin -> execution -> main-pin',
+  routeEq('2.6 the next plain turn stays on the execution role, not the main pin', a.current, EXEC);
+  check('2.7 the latched turn reselects nothing', a.selections.length === beforePlain,
+    `${beforePlain} -> ${a.selections.length}`);
+  // `/quicktask off` drops the mode; the main pin answers again.
+  eq('2.8 `/quicktask off` exits the mode',
+    h.command('quicktask').handler({ agent: a, rawInput: ' off', attachments: [] }), { kind: 'success' });
+  h.claim(a, userText('back to the real work, again'), 4);
+  eq('2.9 the turn after the exit returns to the pinned main model', a.selections.at(-1), MPIN);
+  eq('2.10 the full selection sequence is main-pin -> execution -> main-pin',
     modelsOf(a), [MPIN.model, EXEC.model, MPIN.model]);
+  const reportAfter = await h.report();
+  check('2.11 the report drops the mode block once the mode is off',
+    !reportAfter.includes('Quick/Hard mode:'), reportAfter.slice(0, 400));
 }
 
 // ===========================================================================
@@ -379,7 +395,7 @@ console.log('\n--- 3. execution pin + /quicktask: the commanded turn rides the p
     a.selections.at(-1), EPIN);
   check('3.3 the execution role-list head was never selected',
     !a.selections.some((s) => s.model === EXEC.model), JSON.stringify(modelsOf(a)));
-  hasLog(h, 'info', 'selected pku-corpus/execution-pinned', '(execution)', 'command:quicktask');
+  hasLog(h, 'info', 'selected pku-corpus/execution-pinned', '(execution)', 'mode:quick');
   const out = await h.request(a, { ...EPIN }, 2, 1);
   routeEq('3.4 the commanded request rides the pinned execution model', out, EPIN);
   const report = await h.report();
@@ -387,10 +403,19 @@ console.log('\n--- 3. execution pin + /quicktask: the commanded turn rides the p
     report.includes('execution=@pku-corpus/execution-pinned') && report.includes('message directive'),
     report.slice(0, 400));
 
+  // The latched mode keeps the pinned execution role on later turns.
+  const beforePlain = a.selections.length;
   h.claim(a, userText('now something bigger'), 3);
-  eq('3.6 the next plain turn returns to main', a.selections.at(-1), MAIN);
+  routeEq('3.6 the next plain turn stays on the pinned execution model', a.current, EPIN);
+  check('3.6b the latched turn reselects nothing', a.selections.length === beforePlain,
+    `${beforePlain} -> ${a.selections.length}`);
+  eq('3.6c `/quicktask off` exits the mode',
+    h.command('quicktask').handler({ agent: a, rawInput: ' off', attachments: [] }), { kind: 'success' });
+  h.claim(a, userText('now something bigger, really'), 4);
+  eq('3.7 the turn after the exit routes main (the execution pin only binds execution)',
+    a.selections.at(-1), MAIN);
   const reportAfter = await h.report();
-  check('3.7 the execution pin persists after the commanded turn',
+  check('3.8 the execution pin persists after the mode ended',
     reportAfter.includes('execution=@pku-corpus/execution-pinned'), reportAfter.slice(0, 400));
 }
 
@@ -512,11 +537,15 @@ console.log('\n--- 6. the legacy 0.1.x request-rewrite transport honours pin × 
   const t2 = await h.request(a, { ...DEFAULT_ROUTE }, 2, 1);
   routeEq('6.8 the 0.1 commanded turn rewrites to execution (not the main pin)', t2, EXEC);
   const report = await h.report();
-  check('6.9 the 0.1 execution rewrite is recorded as the one-turn quick-task application',
-    report.includes('applied (quick-task command, one turn)'), report.slice(0, 400));
-  await h.preStep(a, [], { turn: 3, step: 1 });
+  check('6.9 the 0.1 execution rewrite is recorded as the quick-task mode application',
+    report.includes('applied (quick-task mode)'), report.slice(0, 400));
+  // The legacy mode keeps the execution role on later turns too.
   const t3 = await h.request(a, { ...DEFAULT_ROUTE }, 3, 1);
-  routeEq('6.10 the next 0.1 turn returns to the pinned main model', t3, MPIN);
+  routeEq('6.10 the next 0.1 turn stays on execution while the mode is latched', t3, EXEC);
+  // The plain-text off at the pre-step is the legacy exit; the main pin answers.
+  await h.preStep(a, [userText('/quicktask off')], { turn: 3, step: 1 });
+  const t4 = await h.request(a, { ...DEFAULT_ROUTE }, 3, 1);
+  routeEq('6.10b after the mode exits the 0.1 turn returns to the pinned main model', t4, MPIN);
 }
 
 {
@@ -590,7 +619,7 @@ console.log('\n--- 7. a role directive inside the forwarded command line builds 
   hasLog(h, 'info', 'execution pinned to @pku-corpus/execution-pinned');
   eq('7.12 the quick-task commanded turn rides the embedded execution pin',
     a.selections.at(-1), EPIN);
-  hasLog(h, 'info', '(execution)', 'command:quicktask');
+  hasLog(h, 'info', '(execution)', 'mode:quick');
 }
 
 // ===========================================================================
@@ -603,19 +632,24 @@ console.log('\n--- 8. new policy: a composer pick no longer vetoes the post-comm
   h.claim(a, userText('/quicktask rename this'), 1);
   eq('8.1 the commanded turn forces execution over the composer pick', a.selections.at(-1), EXEC);
   await h.request(a, { ...EXEC }, 1, 1);
-  // The next plain turn hands the pick back to the UI (endCommandTurn) but then
-  // routes by role: the pick is no longer a routing lock.
+  // The latched mode keeps the role; the pick is handed back at MODE EXIT, not
+  // after the first turn, and the next plain turn then routes by role.
   h.claim(a, userText('back to work'), 2);
-  hasLog(h, 'info', 'restored the hand-picked user-picked/composer-choice', 'quick-task');
-  eq('8.2 the final plain-turn route is main, not the restored composer pick',
+  routeEq('8.1b the latched turn stays on execution (no mid-mode hand-back)', a.current, EXEC);
+  eq('8.2 the mode exit hands the pick back',
+    h.command('quicktask').handler({ agent: a, rawInput: ' off', attachments: [] })?.kind, 'success');
+  eq('8.2b the remembered composer pick is the route again at exit', a.selections.at(-1), COMPOSER);
+  hasLog(h, 'info', 'restored the hand-picked user-picked/composer-choice', 'after the quick mode');
+  h.claim(a, userText('back to work'), 3);
+  eq('8.3 the final plain-turn route is main, not the restored composer pick',
     a.selections.at(-1), MAIN);
-  routeEq('8.3 the current route after the command is the role route', a.current, MAIN);
-  eq('8.4 the selection sequence is execution -> transient pick hand-back -> main',
+  routeEq('8.4 the current route after the mode exit is the role route', a.current, MAIN);
+  eq('8.5 the selection sequence is execution -> pick hand-back at exit -> main',
     modelsOf(a), [EXEC.model, COMPOSER.model, MAIN.model]);
   const report = await h.report();
-  check('8.5 no message pin exists (the pick was never a directive)',
+  check('8.6 no message pin exists (the pick was never a directive)',
     !report.includes('Message model directives'), report.slice(0, 400));
-  check('8.6 the report states composer selections do not lock the route',
+  check('8.7 the report states composer selections do not lock the route',
     report.includes('Composer selections do not lock the top-level route'), report.slice(0, 400));
 }
 

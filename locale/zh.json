@@ -1,4 +1,9 @@
 {
   "title": "模型管理器",
-  "description": "为规划、执行、视觉与主模型分配模型，并查看每个子 Agent 实际使用的模型。"
+  "description": "为规划、执行、视觉与主模型分配模型，并查看每个子 Agent 实际使用的模型。",
+  "modeNormal": "常规",
+  "modeQuick": "快速",
+  "modeHard": "深度",
+  "modeButtonTitle": "{mode}模式已开启，点击关闭。",
+  "modeErrorPrefix": "模式切换失败："
 }

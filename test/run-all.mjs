@@ -33,9 +33,10 @@ const SUITES = [
   ['model-select', 'model-select.test.mjs', 'DSH 0.2.x model selection: turn-boundary select, observe-only request, failover downgrade'],
   ['subagent-catalog', 'subagent-catalog.test.mjs', 'DSH 0.2.x subagent surface: subagentCatalog projection, header lineage, runInfo parent, 0.1.x fallbacks'],
   ['readimage', 'readimage.test.mjs', 'one-turn vision command: gesture, forwarding, override lifecycle, pick restore'],
-  ['quicktask', 'quicktask.test.mjs', 'one-turn execution command: text-only forwarding, override lifecycle, command precedence, name collisions'],
-  ['hardtask', 'hardtask.test.mjs', 'one-turn planning command: text-only forwarding, override lifecycle, precedence, name collisions'],
-  ['pin-command', 'pin-command.test.mjs', 'message @model role pins × one-turn commands: pinned role routing, failover suppression, clear, 0.1.x, composer non-veto'],
+  ['mode-command', 'mode-command.test.mjs', 'quick/hard sticky modes: the off grammar, latch/exit/switch, sticky routing, restore at exit, precedence, durability, surfaces'],
+  ['quicktask', 'quicktask.test.mjs', 'quick mode command: text-only forwarding, handler grammar, override lifecycle, command precedence, name collisions'],
+  ['hardtask', 'hardtask.test.mjs', 'hard mode command: text-only forwarding, handler grammar, override lifecycle, precedence, name collisions'],
+  ['pin-command', 'pin-command.test.mjs', 'message @model role pins × mode commands: pinned role routing, failover suppression, clear, 0.1.x, composer non-veto'],
   ['check', 'check.test.mjs', 'model check: modalities, live ping, HTTP route, tool action'],
   ['client-check', 'client-check.test.mjs', 'client model check section: fetch contract and input-modality write ops'],
 ];

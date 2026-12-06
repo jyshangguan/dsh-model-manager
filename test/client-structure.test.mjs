@@ -3,9 +3,10 @@
  * manifest/loadability and slot-registration shape only. No React/DOM emulation
  * and no claim about rendered appearance.
  */
-import { PLUGIN, CLIENT, dshFile } from './paths.mjs';
+import { PLUGIN, CLIENT, repoRoot, dshFile } from './paths.mjs';
 
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const SRC = CLIENT;
 
@@ -75,7 +76,19 @@ const ctx = {
   effect(fn, label) { effects.push(label); const d = fn(); return () => { if (typeof d === 'function') d(); }; },
   inject(deps, cb) { const scoped = Object.create(ctx); for (const d of deps) scoped[d] = services[d]; return cb(scoped); },
   locale: {
-    register: (ns, dicts) => { localeCalls.push({ ns, en: Object.keys(dicts.en ?? {}), zh: Object.keys(dicts.zh ?? {}) }); return () => {}; },
+    // The dictionaries themselves are captured too: the mode chip's copy has to
+    // agree with the shipped locale/*.json files, and only the registered
+    // dictionary can prove what the running page actually resolves.
+    register: (ns, dicts) => {
+      localeCalls.push({
+        ns,
+        en: Object.keys(dicts.en ?? {}),
+        zh: Object.keys(dicts.zh ?? {}),
+        enDict: dicts.en ?? {},
+        zhDict: dicts.zh ?? {},
+      });
+      return () => {};
+    },
     bind: (ns) => (key) => `${ns}.${key}`,
   },
   slots: {
@@ -175,12 +188,12 @@ const checks = [
       && JSON.stringify([...localeCalls[0].en].sort()) === JSON.stringify([...localeCalls[0].zh].sort())
       && localeCalls[0].ns === 'dsh-model-manager'],
   ['Settings section slot injected', slotInjects.includes('settings.section')],
-  ['both surfaces are injected (usage + update chip share the header slot)',
-    slotInjects.length === 3
+  ['all three surfaces are injected (settings page, header utilities ×2, composer left)',
+    slotInjects.length === 4
     && slotInjects.includes('settings.section')
     && slotInjects.filter((name) => name === 'conversation.session.header.utilities').length === 2],
   ['settings page registered', registerCalls.some((r) => r.options?.id === 'model-manager' && r.options?.order === 50)],
-  ['exactly three registrations', registerCalls.length === 3],
+  ['exactly four registrations', registerCalls.length === 4],
   ['update chip registered in the session header',
     registerCalls.some((r) => r.options?.name === 'conversation.session.header.utilities'
       && r.options?.id === 'model-manager-update'
@@ -512,6 +525,354 @@ sectionChecks.push(['the check select is fed by the catalog with modalities in t
   noFormJson.includes('qwen3.8-flash · text')]);
 
 for (const [label, ok, detail] of sectionChecks) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
+  if (!ok && detail !== undefined) console.log(`        ${detail}`);
+  ok ? passed++ : failed++;
+}
+
+// ---- 11. composer mode chip -----------------------------------------------
+// `/quicktask` and `/hardtask` latch a sticky per-session mode. The chip is a
+// READER of the Host's `modelManagerMode` projection plus one
+// `remote.commands.execute` call, so these assertions drive the registered
+// component itself: the exact gesture per click, the guards that hide it, the
+// in-flight/failure surfaces, and the copy it renders.
+console.log('\n11. composer mode chip');
+
+const modeRegistrations = [];
+const modeSlotInjects = [];
+const modeCommandCalls = [];
+let modeConfig;
+let modeNextResult = { ok: true, value: { commandId: 'cmd-0', result: { kind: 'success' } } };
+
+const modeForm = {
+  getSnapshot: () => ({
+    status: 'ready', value: modeConfig, writable: true, revision: 7, mode: 'host',
+  }),
+  subscribe: () => () => {},
+  mutate: async () => true,
+};
+
+const modeCtx = {
+  effect(fn) { const d = fn(); return () => { if (typeof d === 'function') d(); }; },
+  inject(deps, cb) {
+    const scoped = Object.create(modeCtx);
+    for (const dep of deps) {
+      scoped[dep] = dep === 'configForms' ? { get: () => modeForm, whileServed: () => undefined } : services[dep];
+    }
+    return cb(scoped);
+  },
+  locale: {
+    register: () => () => {},
+    // Mirrors the Host's `{placeholder}` interpolation, so a title assertion
+    // sees the mode name rather than only the key.
+    bind: (ns) => (key, params) => (params === undefined
+      ? `${ns}.${key}`
+      : `${ns}.${key}(${Object.entries(params).map(([name, value]) => `${name}=${value}`).join(',')})`),
+  },
+  slots: {
+    inject: (name, cb) => { modeSlotInjects.push(name); return cb(); },
+    register: (options, Component) => { modeRegistrations.push({ options, Component }); return () => {}; },
+  },
+  remote: {
+    $on: () => () => {},
+    session: { modelCatalog: async () => ({ ok: true, value: { groups: [], failures: [] } }) },
+    commands: {
+      execute: async (sessionId, text, args) => {
+        modeCommandCalls.push({ sessionId, text, args });
+        return modeNextResult;
+      },
+    },
+  },
+};
+exported.apply(modeCtx);
+await new Promise((r) => setTimeout(r, 20));
+
+const modeRegistration = modeRegistrations.find((r) => r.options?.name === 'conversation.input.left');
+const ModeButton = modeRegistration?.Component ?? (() => null);
+
+// Two roles with one model each: the configuration in which every mode can be
+// latched, so the cycle below is the documented Normal → Quick → Hard → Normal.
+const MODE_CONFIG = {
+  enabled: true,
+  strategy: { mode: 'hybrid', quickTaskCommand: 'quicktask', hardTaskCommand: 'hardtask' },
+  roles: {
+    execution: { models: [{ provider: 'pku-corpus', model: 'qwen3.8-flash' }] },
+    planning: { models: [{ provider: 'pku-corpus', model: 'kimi-k3.1-pro' }] },
+  },
+};
+
+// The component keeps the in-flight flag and the failure text in ONE state
+// object, so a stateful `useState` stub is enough to emulate a click followed by
+// React's re-render — the only way to observe a real execute result.
+const modeToggleState = { pending: false, error: null };
+const modeReset = () => { modeToggleState.pending = false; modeToggleState.error = null; };
+
+function modeRender(options = {}) {
+  const sessionId = 'sessionId' in options ? options.sessionId : 'session-mode';
+  const configValue = 'configValue' in options ? options.configValue : modeConfig;
+  if ('configValue' in options) modeConfig = configValue;
+  if ('pending' in options) modeToggleState.pending = options.pending;
+  if ('error' in options) modeToggleState.error = options.error;
+  const projection = 'mode' in options ? options.mode : undefined;
+  const previousUseState = reactStub.useState;
+  reactStub.useState = () => [
+    { pending: modeToggleState.pending, error: modeToggleState.error },
+    (next) => {
+      const value = typeof next === 'function'
+        ? next({ pending: modeToggleState.pending, error: modeToggleState.error })
+        : next;
+      modeToggleState.pending = value?.pending === true;
+      modeToggleState.error = typeof value?.error === 'string' ? value.error : null;
+    },
+  ];
+  try {
+    return ModeButton({
+      sessionId,
+      useProjection: (key) => (key === 'modelManagerMode' ? projection : undefined),
+    });
+  } finally {
+    reactStub.useState = previousUseState;
+  }
+}
+
+function modeNodes(tree) {
+  const nodes = [];
+  (function walk(node) {
+    if (node === null || node === undefined || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.type !== undefined) nodes.push(node);
+    walk(node.children);
+  })(tree);
+  return nodes;
+}
+const modeButtonOf = (tree) => modeNodes(tree).find((node) => node.type === 'button');
+const modeClick = async (button) => {
+  if (typeof button?.props?.onClick === 'function') await button.props.onClick();
+};
+
+const modeChecks = [];
+
+// -- registration ------------------------------------------------------------
+modeChecks.push(['the chip is injected and registered into conversation.input.left',
+  modeSlotInjects.includes('conversation.input.left')
+    && modeRegistration?.options?.name === 'conversation.input.left']);
+modeChecks.push(['the registration id/order/component are the ones the slot renders',
+  modeRegistration?.options?.id === 'model-manager-mode'
+    && modeRegistration?.options?.order === 40
+    && typeof ModeButton === 'function']);
+modeChecks.push(['the registration binds this plugin locale namespace',
+  modeRegistration?.options?.locale === 'dsh-model-manager']);
+
+// -- the exit chip: visible only while a mode is latched ---------------------
+// Like the plan chip beside it, this control exists only while the session is
+// IN the mode: a normal session shows nothing at all, and a click turns the
+// latched mode off. The mode is entered by typing the command, never by this
+// chip, so there is no cycle to walk here.
+modeReset();
+modeConfig = MODE_CONFIG;
+modeCommandCalls.length = 0;
+
+const normalTree = modeRender({ mode: undefined });
+const normalNullTree = modeRender({ mode: { mode: null } });
+modeChecks.push(['renders nothing in normal mode (no projection value, or an explicit null)',
+  normalTree === null && normalNullTree === null,
+  JSON.stringify(normalTree)]);
+
+const quickTree = modeRender({ mode: { mode: 'quick' } });
+const quickButton = modeButtonOf(quickTree);
+const quickTitle = String(quickButton?.props?.title ?? '');
+modeChecks.push(['a latched quick mode renders the quick label',
+  quickButton?.children?.[0] === 'dsh-model-manager.modeQuick',
+  String(quickButton?.children?.[0])]);
+const hardButton = modeButtonOf(modeRender({ mode: { mode: 'hard' } }));
+modeChecks.push(['a latched hard mode renders the hard label',
+  hardButton?.children?.[0] === 'dsh-model-manager.modeHard',
+  String(hardButton?.children?.[0])]);
+modeChecks.push(['the chip reads as pressed in both latched modes',
+  quickButton?.props?.['aria-pressed'] === true && hardButton?.props?.['aria-pressed'] === true]);
+modeChecks.push(['the idle title localizes the active mode behind the title key',
+  quickTitle.includes('dsh-model-manager.modeButtonTitle')
+    && quickTitle.includes('mode=dsh-model-manager.modeQuick'),
+  quickTitle]);
+
+modeCommandCalls.length = 0;
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'quick' } })));
+modeChecks.push(['one click turns the active mode off with its off command',
+  JSON.stringify(modeCommandCalls.map((call) => call.text)) === JSON.stringify(['/quicktask off']),
+  JSON.stringify(modeCommandCalls.map((call) => call.text))]);
+modeChecks.push(['every execute call names the session and passes an empty argv',
+  modeCommandCalls.length === 1
+    && modeCommandCalls.every((call) => call.sessionId === 'session-mode'
+      && Array.isArray(call.args) && call.args.length === 0)]);
+
+// -- off uses the ACTIVE mode's command name ---------------------------------
+modeReset();
+modeConfig = {
+  ...MODE_CONFIG,
+  strategy: { ...MODE_CONFIG.strategy, quickTaskCommand: 'fastwork', hardTaskCommand: 'deepwork' },
+};
+modeCommandCalls.length = 0;
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'hard' } })));
+modeChecks.push(['off from Hard uses Hard\'s configured command name',
+  modeCommandCalls[0]?.text === '/deepwork off'
+    && modeCommandCalls[0]?.text !== '/hardtask off'
+    && modeCommandCalls[0]?.text !== '/fastwork off',
+  JSON.stringify(modeCommandCalls.map((call) => call.text))]);
+
+modeReset();
+modeConfig = {
+  ...MODE_CONFIG,
+  strategy: { ...MODE_CONFIG.strategy, quickTaskCommand: 'fastwork', hardTaskCommand: 'deepwork' },
+  roles: { execution: MODE_CONFIG.roles.execution, planning: { models: [] } },
+};
+modeCommandCalls.length = 0;
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'quick' } })));
+modeChecks.push(['off from Quick uses Quick\'s configured command name',
+  modeCommandCalls[0]?.text === '/fastwork off',
+  JSON.stringify(modeCommandCalls.map((call) => call.text))]);
+
+// -- render guards -----------------------------------------------------------
+modeReset();
+modeConfig = MODE_CONFIG;
+const guardNull = (options) => modeRender(options) === null;
+modeChecks.push(['renders nothing without a bound session',
+  guardNull({ sessionId: undefined, mode: { mode: 'quick' }, configValue: MODE_CONFIG })
+    && guardNull({ sessionId: null, mode: { mode: 'quick' }, configValue: MODE_CONFIG })]);
+modeChecks.push(['renders nothing while the manager is disabled',
+  guardNull({ mode: { mode: 'quick' }, configValue: { ...MODE_CONFIG, enabled: false } })]);
+modeChecks.push(['renders nothing in advisory mode, which never rewrites a route',
+  guardNull({
+    mode: { mode: 'quick' },
+    configValue: { ...MODE_CONFIG, strategy: { ...MODE_CONFIG.strategy, mode: 'advisory' } },
+  })]);
+modeChecks.push(['renders nothing when the ACTIVE mode\'s command name is blank',
+  guardNull({
+    mode: { mode: 'quick' },
+    configValue: {
+      ...MODE_CONFIG,
+      strategy: { ...MODE_CONFIG.strategy, quickTaskCommand: '' },
+    },
+  })
+
+  // The other name being blank is irrelevant: only the active mode's own name
+  // supplies the off text.
+  && modeRender({
+    mode: { mode: 'quick' },
+    configValue: {
+      ...MODE_CONFIG,
+      strategy: { ...MODE_CONFIG.strategy, hardTaskCommand: '' },
+    },
+  }) !== null]);
+modeChecks.push(['stays visible with an emptied role — off is unconditional on the Host',
+  modeRender({
+    mode: { mode: 'hard' },
+    configValue: {
+      ...MODE_CONFIG,
+      roles: { execution: MODE_CONFIG.roles.execution, planning: { models: [] } },
+    },
+  }) !== null]);
+
+// -- in-flight and failure ---------------------------------------------------
+modeReset();
+modeConfig = MODE_CONFIG;
+modeCommandCalls.length = 0;
+const pendingTree = modeRender({ mode: { mode: 'quick' }, pending: true });
+const pendingButton = modeButtonOf(pendingTree);
+await modeClick(pendingButton);
+modeChecks.push(['an in-flight toggle disables the button and marks it busy',
+  pendingButton?.props?.disabled === true
+    && pendingButton?.props?.['aria-busy'] === true
+    && pendingButton?.props?.['aria-pressed'] === true]);
+modeChecks.push(['a disabled in-flight button cannot issue a second command',
+  modeCommandCalls.length === 0, JSON.stringify(modeCommandCalls.map((call) => call.text))]);
+
+modeReset();
+const errorTree = modeRender({ mode: { mode: 'quick' }, error: 'host said no' });
+const errorButton = modeButtonOf(errorTree);
+const errorLive = modeNodes(errorTree).find((node) => node.props?.['aria-live'] === 'polite');
+modeChecks.push(['a failure keeps the button enabled and surfaces the message in its title',
+  errorButton?.props?.disabled === false
+    && String(errorButton?.props?.title ?? '').includes('dsh-model-manager.modeErrorPrefix')
+    && String(errorButton?.props?.title ?? '').includes('host said no'),
+  String(errorButton?.props?.title ?? '')]);
+modeChecks.push(['a failure also renders a visually hidden aria-live status line',
+  errorLive !== undefined
+    && errorLive.props?.role === 'status'
+    && JSON.stringify(errorLive.children ?? '').includes('host said no')
+    && JSON.stringify(errorLive.children ?? '').includes('dsh-model-manager.modeErrorPrefix')]);
+
+// The wiring itself: an ok:false result from execute must reach that state.
+modeReset();
+modeConfig = MODE_CONFIG;
+modeCommandCalls.length = 0;
+modeNextResult = { ok: false, error: { message: 'host refused the switch', code: 'REFUSED' } };
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'quick' } })));
+const failedAgain = modeButtonOf(modeRender({ mode: { mode: 'quick' } }));
+modeChecks.push(['an ok:false execute result is surfaced, not swallowed',
+  modeCommandCalls[0]?.text === '/quicktask off'
+    && failedAgain?.props?.disabled === false
+    && String(failedAgain?.props?.title ?? '').includes('host refused the switch'),
+  String(failedAgain?.props?.title ?? '')]);
+
+// -- a command that ran and refused is also a failure ------------------------
+// `execute` reports "the command exists but its handler returned an error" in
+// the VALUE, not in `ok`; a mode gesture hits that path when the config changed
+// between this render and the click. Swallowing it would leave a chip whose
+// label never moves and never says why.
+modeReset();
+modeCommandCalls.length = 0;
+modeNextResult = {
+  ok: true,
+  value: { commandId: 'cmd-1', result: { kind: 'error', text: '/quicktask: no execution model is configured' } },
+};
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'quick' } })));
+const refusedAgain = modeButtonOf(modeRender({ mode: { mode: 'quick' } }));
+modeChecks.push(['a command that ran and refused surfaces its own error text',
+  String(refusedAgain?.props?.title ?? '').includes('no execution model is configured')
+    && refusedAgain?.props?.disabled === false,
+  String(refusedAgain?.props?.title ?? '')]);
+
+// -- a successful toggle leaves no error line -------------------------------
+modeReset();
+modeCommandCalls.length = 0;
+modeNextResult = { ok: true, value: { commandId: 'cmd-2', result: { kind: 'success' } } };
+await modeClick(modeButtonOf(modeRender({ mode: { mode: 'quick' } })));
+const succeededTree = modeRender({ mode: { mode: 'quick' } });
+modeChecks.push(['a successful toggle shows no failure surface',
+  modeNodes(succeededTree).every((node) => node.props?.['aria-live'] !== 'polite')
+    && !String(modeButtonOf(succeededTree)?.props?.title ?? '').includes('modeErrorPrefix')]);
+modeNextResult = { ok: true, value: { commandId: 'cmd-3', result: { kind: 'success' } } };
+
+// -- locale copy: registered dictionary AND both shipped files ---------------
+const MODE_KEYS = ['modeNormal', 'modeQuick', 'modeHard', 'modeButtonTitle', 'modeErrorPrefix'];
+const enJson = JSON.parse(readFileSync(join(repoRoot, 'locale', 'en.json'), 'utf8'));
+const zhJson = JSON.parse(readFileSync(join(repoRoot, 'locale', 'zh.json'), 'utf8'));
+const registeredEn = localeCalls[0]?.enDict ?? {};
+const registeredZh = localeCalls[0]?.zhDict ?? {};
+modeChecks.push(['the registered dictionary carries every mode key in English and Chinese',
+  MODE_KEYS.every((key) => typeof registeredEn[key] === 'string' && registeredEn[key] !== ''
+    && typeof registeredZh[key] === 'string' && registeredZh[key] !== ''),
+  MODE_KEYS.filter((key) => registeredEn[key] === undefined || registeredZh[key] === undefined).join(',')]);
+modeChecks.push(['locale/en.json and locale/zh.json both carry every mode key',
+  MODE_KEYS.every((key) => typeof enJson[key] === 'string' && enJson[key] !== ''
+    && typeof zhJson[key] === 'string' && zhJson[key] !== ''),
+  MODE_KEYS.filter((key) => enJson[key] === undefined || zhJson[key] === undefined).join(',')]);
+modeChecks.push(['the shipped locale files cannot drift from the strings the page registers',
+  MODE_KEYS.every((key) => enJson[key] === registeredEn[key] && zhJson[key] === registeredZh[key]),
+  MODE_KEYS.filter((key) => enJson[key] !== registeredEn[key] || zhJson[key] !== registeredZh[key]).join(','),
+]);
+
+// -- theme tokens: the chip's own inline styles, not just the file -----------
+modeReset();
+const modeTokens = [...new Set(
+  [...JSON.stringify(modeRender({ mode: { mode: 'hard' } })).matchAll(/--dsw-[a-z0-9-]+/gi)]
+    .map((match) => match[0]),
+)];
+modeChecks.push(['every theme token the chip renders is a published token',
+  modeTokens.length > 0 && modeTokens.every((token) => LEGAL_TOKENS.has(token)),
+  modeTokens.join(', ')]);
+
+for (const [label, ok, detail] of modeChecks) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
   if (!ok && detail !== undefined) console.log(`        ${detail}`);
   ok ? passed++ : failed++;

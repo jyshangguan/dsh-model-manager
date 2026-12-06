@@ -54,6 +54,13 @@ window.__ModuleLoader__.load({
      * it never folds.
      */
     const USAGE_PROJECTION_KEY = 'modelManagerUsage';
+    /**
+     * Key of the session projection that carries the latched sticky mode.
+     * Must match MODE_PROJECTION_KEY in lib/index.js: `{ mode: 'quick' | 'hard' }`,
+     * with the key absent or null meaning normal mode. The host half folds it
+     * from a durable `model-manager/mode` log event; this half only reads it.
+     */
+    const MODE_PROJECTION_KEY = 'modelManagerMode';
     const ROLES = ['main', 'planning', 'execution', 'vision'];
     const MODES = ['hybrid', 'managed', 'advisory'];
     const DELEGATION_LEVELS = ['off', 'balanced', 'eager'];
@@ -64,7 +71,7 @@ window.__ModuleLoader__.load({
      * test/packaging.test.mjs pins it equal to package.json, so a release that
      * forgets to bump both fails the suite instead of shipping a wrong banner.
      */
-    const VERSION = '0.9.1';
+    const VERSION = '0.10.0';
     /**
      * Registry path of this package. The scoped name is percent-encoded the
      * way npm serves scoped packuments.
@@ -189,6 +196,11 @@ window.__ModuleLoader__.load({
       checkSavedFile: 'Written to cordis.patch.yml — live now.',
       checkSavedHint: 'These checkboxes write the provider\'s own patch config; no restart is needed.',
       checkSavedInherited: 'Not set (inherits provider default: {modalities})',
+      modeNormal: 'Normal',
+      modeQuick: 'Quick',
+      modeHard: 'Hard',
+      modeButtonTitle: 'The {mode} mode is on. Click to turn it off.',
+      modeErrorPrefix: 'Mode switch failed:',
     };
 
     const zh = {
@@ -295,6 +307,11 @@ window.__ModuleLoader__.load({
       checkSavedFile: '已写入 cordis.patch.yml，立即生效。',
       checkSavedHint: '这些勾选直接写入该供应商的 patch 配置，无需重启。',
       checkSavedInherited: '未设置（继承供应商默认：{modalities}）',
+      modeNormal: '常规',
+      modeQuick: '快速',
+      modeHard: '深度',
+      modeButtonTitle: '{mode}模式已开启，点击关闭。',
+      modeErrorPrefix: '模式切换失败：',
     };
 
     /** Styles reference only theme tokens, so light/dark switch with the host. */
@@ -491,6 +508,48 @@ window.__ModuleLoader__.load({
         fontSize: '0.74rem',
         cursor: 'pointer',
       },
+      // The composer mode chip. Same compact geometry as the action buttons in
+      // the card (1.7rem tall, 6px radius, no glyph) so it reads as a sibling of
+      // the plan chip beside it; only published theme tokens give it color.
+      // `position: relative` is for the visually hidden live-error line.
+      modeWrap: { position: 'relative', display: 'inline-flex', alignItems: 'center', minWidth: 0 },
+      modeChip: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: '1.7rem',
+        padding: '0 0.5rem',
+        borderRadius: 6,
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '0.74rem',
+        lineHeight: 1,
+        whiteSpace: 'nowrap',
+        cursor: 'pointer',
+      },
+      // A latched mode is the exception state: brand-toned border and body text
+      // at the same chip geometry, so it stands out from the neutral composer
+      // controls beside the plan chip without a second background treatment.
+      modeChipActive: {
+        border: '1px solid var(--dsw-alias-brand-primary)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontWeight: 600,
+      },
+      modeChipBusy: { opacity: 0.6, cursor: 'default' },
+      // Screen-reader-only: the error is spoken, not painted, because the chip
+      // is one line in the composer and a visible failure line would shift it.
+      modeError: {
+        position: 'absolute',
+        width: 1,
+        height: 1,
+        padding: 0,
+        margin: -1,
+        overflow: 'hidden',
+        clip: 'rect(0 0 0 0)',
+        clipPath: 'inset(50%)',
+        border: 0,
+        whiteSpace: 'nowrap',
+      },
     };
 
     const routeKey = (provider, model) => `${provider}\u0000${model}`;
@@ -506,6 +565,72 @@ window.__ModuleLoader__.load({
       return models.length > 0 ? models[0] : undefined;
     };
     const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+    /** Framework hook seat for a page that handed the entry no `useProjection`. */
+    const noProjectionSeat = () => undefined;
+
+    /**
+     * The mode a `modelManagerMode` projection value names. The host half folds
+     * `{ mode: 'quick' | 'hard' | null }`; absent, null and anything unexpected
+     * all mean normal mode, so a host half from before this feature (no such
+     * projection) reads as normal rather than breaking the chip.
+     */
+    const sessionModeOf = (value) => {
+      const mode = value?.mode;
+      return mode === 'quick' || mode === 'hard' ? mode : null;
+    };
+
+    /**
+     * The configured command name of a mode, trimmed, or '' when the field is
+     * absent or blank (a blank name is how a command is disabled).
+     */
+    const modeCommandName = (configValue, mode) => {
+      const strategy = isObject(configValue?.strategy) ? configValue.strategy : {};
+      const name = mode === 'quick' ? strategy.quickTaskCommand : strategy.hardTaskCommand;
+      return typeof name === 'string' ? name.trim() : '';
+    };
+
+    /**
+     * One click's effect: the exact command text that turns the ACTIVE mode
+     * off. Pure.
+     *
+     * This chip is an exit control, like the plan chip beside it: it renders
+     * only while a quick/hard mode is latched (the mode is entered by typing
+     * the command — `/quicktask`, `/hardtask` — never by this chip). The off
+     * gesture always uses the ACTIVE mode's configured name, never a literal,
+     * because the name is reconfigurable; a blank name means the command is
+     * unregistered, so there is no text that could exit and the chip hides.
+     *
+     * @returns {{ text: string } | undefined}
+     */
+    const modeOffStep = (activeMode, configValue) => {
+      const name = modeCommandName(configValue, activeMode);
+      return name === '' ? undefined : { text: `/${name} off` };
+    };
+
+    /**
+     * The failure text of a mode command's result, or null when it was
+     * admitted.
+     *
+     * Three shapes mean failure here: `execute` refusing (`ok: false`, the
+     * documented path), a name the composition does not register (`ok` with no
+     * value — the reading the shipped plan chip applies to `/plan off`), and —
+     * the one a mode gesture actually hits — a command that RAN and returned
+     * `result.kind: 'error'`, e.g. because the manager was disabled or its role
+     * emptied between this render and the click. Success carries a value whose
+     * `result.kind` is 'success'.
+     */
+    const modeFailureOf = (result, text) => {
+      if (result?.ok === true) {
+        if (result.value === undefined) return `unknown command: ${text}`;
+        const outcome = result.value?.result;
+        return outcome?.kind === 'error' && typeof outcome.text === 'string' && outcome.text !== ''
+          ? outcome.text : null;
+      }
+      const message = result?.error?.message;
+      if (typeof message === 'string' && message !== '') return message;
+      return String(result?.error ?? 'refused');
+    };
 
     function apply(ctx) {
       const safely = (label, fn) => {
@@ -2051,6 +2176,112 @@ window.__ModuleLoader__.load({
         locale: LOCALE_NS,
       }, UpdateChip)));
 
+      // -- session mode chip, rendered in the composer tool row -----------------
+      // `/quicktask` and `/hardtask` latch a sticky per-session mode. The Host
+      // owns both the latch (a durable `model-manager/mode` log event) and the
+      // folded `modelManagerMode` projection; this half is only a reader plus
+      // one command call — the same division of labour as the plan chip it sits
+      // beside. One button covers the whole cycle Normal → Quick → Hard →
+      // Normal, and its label is the mode the session is actually in, read from
+      // the projection rather than from local optimism: the Host is the only
+      // writer, so a click shows up here when (and only when) it took effect.
+      //
+      // Config comes from the same `configForms` snapshot the settings card
+      // reads, so the chip can never advertise a mode the config has disabled.
+      function ModeButton(props) {
+        const useProjection = typeof props?.useProjection === 'function'
+          ? props.useProjection : noProjectionSeat;
+        const projection = useProjection(MODE_PROJECTION_KEY);
+        const shared = React.useSyncExternalStore(settingsSubscribe, settingsGetSnapshot, settingsGetSnapshot);
+        // One state object, so the in-flight flag and the failure text are
+        // published together and neither can be read half-applied.
+        const [toggle, setToggle] = React.useState({ pending: false, error: null });
+
+        const sessionId = props?.sessionId;
+        const value = isObject(shared?.value) ? shared.value : undefined;
+        const mode = sessionModeOf(projection);
+        // No bound session or no config snapshot: nothing this chip may claim.
+        const bound = sessionId !== undefined && sessionId !== null;
+        // This chip is an EXIT control, exactly like the plan chip: it renders
+        // only while a quick/hard mode is latched and clicking turns that mode
+        // off. Normal mode shows nothing at all — a mode is entered by typing
+        // `/quicktask` or `/hardtask`, never by this chip. The remaining
+        // guards make a click meaningful: manager off or advisory (it would
+        // not route), and a blank command name (no text could carry `off`).
+        if (!bound || value === undefined) return null;
+        if (value.enabled === false) return null;
+        if (isObject(value.strategy) && value.strategy.mode === 'advisory') return null;
+        if (mode === null) return null;
+        const step = modeOffStep(mode, value);
+        if (step === undefined) return null;
+
+        const label = t(mode === 'quick' ? 'modeQuick' : 'modeHard');
+        const busy = toggle.pending === true;
+        const error = typeof toggle.error === 'string' ? toggle.error : null;
+        // The title is the mode's own explanation while idle and the failure
+        // line while a toggle failed, so a hovered or focused chip always says
+        // what happened last.
+        const modeTitle = t('modeButtonTitle', { mode: label });
+        const title = error === null ? modeTitle : `${t('modeErrorPrefix')} ${error}`;
+
+        const enact = async () => {
+          if (busy) return;
+          setToggle({ pending: true, error: null });
+          try {
+            const result = await ctx.remote.commands.execute(sessionId, step.text, []);
+            setToggle({ pending: false, error: modeFailureOf(result, step.text) });
+          } catch (reason) {
+            // A refused or disconnected command service still leaves the chip
+            // usable: the next click retries instead of wedging the button.
+            setToggle({ pending: false, error: reason instanceof Error ? reason.message : String(reason) });
+          }
+        };
+
+        return h('span', { style: S.modeWrap }, [
+          h('button', {
+            key: 'chip',
+            type: 'button',
+            style: {
+              ...S.modeChip,
+              ...(mode === null ? {} : S.modeChipActive),
+              ...(busy ? S.modeChipBusy : {}),
+            },
+            // Rendered only while latched, so it is always pressed; the
+            // pressed state is what tells a screen reader this chip toggles
+            // the session's model mode off.
+            'aria-pressed': true,
+            'aria-busy': busy,
+            'aria-label': modeTitle,
+            disabled: busy,
+            title,
+            onClick: enact,
+          }, label),
+          error === null ? null : h('span', {
+            key: 'error',
+            role: 'status',
+            'aria-live': 'polite',
+            style: S.modeError,
+          }, `${t('modeErrorPrefix')} ${error}`),
+        ]);
+      }
+
+      safely('composer mode chip', () => use(() => ctx.slots.inject('conversation.input.left', () => {
+        const disposer = ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'model-manager-mode',
+          // The seat is an empty additive list beside the plan chip; `order`
+          // only decides where this chip sits among any future siblings.
+          order: 40,
+          locale: LOCALE_NS,
+        }, ModeButton);
+        try {
+          console.log('[model-manager] composer mode chip registered');
+        } catch {
+          /* logging is best-effort */
+        }
+        return disposer;
+      }), 'model-manager: composer mode chip'));
+
       safely('settings page', () => use(() => ctx.slots.inject('settings.section', () => {
         const disposer = ctx.slots.register({
           name: 'settings.section',
@@ -2089,8 +2320,8 @@ window.__ModuleLoader__.load({
       // from "applied but a step failed" (each failed step logs its own
       // `[model-manager] <step>: <error>` warning immediately above this).
       try {
-        console.log('[model-manager] client half applied; locale registered, 3 registrations across 2 '
-          + 'surfaces (settings section; session header utilities: usage + update chip)');
+        console.log('[model-manager] client half applied; locale registered, 4 registrations across 3 '
+          + 'surfaces (settings section; session header utilities: usage + update chip; composer mode chip)');
       } catch {
         /* logging is best-effort */
       }
@@ -2122,10 +2353,13 @@ window.__ModuleLoader__.load({
     return {
       // Each `remote.<namespace>` is its own cordis service, installed when the
       // package contributing it applies — `remote` itself existing does not mean
-      // `remote.llm` or `remote.session` do. Declaring them here parks this half
-      // until they are mounted. Without that, `apply` ran first and both were
-      // `undefined`, which is exactly what emptied the model pickers.
-      inject: ['slots', 'locale', 'remote', 'remote.llm', 'remote.session'],
+      // `remote.llm`, `remote.session` or `remote.commands` do. Declaring them
+      // here parks this half until they are mounted. Without that, `apply` ran
+      // first and both were `undefined`, which is exactly what emptied the model
+      // pickers. `remote.commands` carries the composer mode chip's latch/off
+      // calls; it arrives with the dsh-api-remotes assembly already injected by
+      // the manifest, so this adds no new client package dependency.
+      inject: ['slots', 'locale', 'remote', 'remote.llm', 'remote.session', 'remote.commands'],
       apply,
     };
   },

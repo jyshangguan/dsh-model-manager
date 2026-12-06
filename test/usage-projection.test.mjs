@@ -50,18 +50,21 @@ const check = (label, ok, detail) => {
   ok ? passed++ : failed++;
 };
 
-check('all four projections were registered', registered.size === 4, [...registered.keys()].join(','));
+check('all five projections were registered', registered.size === 5, [...registered.keys()].join(','));
 check('the usage projection is registered under its key', registered.has('modelManagerUsage'));
 check('the selection projection is registered under its key', registered.has('modelManagerSelection'));
 check('the planning-skill projection is registered under its key', registered.has('modelManagerPlanningSkill'));
 check('the message-directive projection is registered under its key', registered.has('modelManagerDirectives'));
+check('the mode projection is registered under its key', registered.has('modelManagerMode'));
 const captured = registered.get('modelManagerUsage');
+const modeDef = registered.get('modelManagerMode');
 if (captured === undefined) {
   console.log('TALLY: ' + passed + ' passed, ' + failed + ' failed');
   process.exitCode = 1;
 } else {
   run(captured);
   runSelection(registered.get('modelManagerSelection'));
+  if (modeDef !== undefined) runMode(modeDef);
 }
 
 function run(def) {
@@ -178,6 +181,43 @@ process.on('exit', () => {
   console.log(`TALLY: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 });
+
+function runMode(def) {
+  console.log('\n-- the quick/hard mode fold (0.10.0) --');
+  check('mode: key and stateVersion', def.key === 'modelManagerMode'
+    && Number.isSafeInteger(def.stateVersion) && def.stateVersion >= 0);
+  const s0 = def.init({}, 0);
+  check('mode: starts as normal (null)', s0.mode === null);
+  check('mode: an unrelated event returns the same reference',
+    def.apply(s0, { type: 'user/message', data: {} }) === s0);
+  check('mode: a mode event latches quick',
+    def.apply(s0, { type: 'model-manager/mode', data: { mode: 'quick' } }).mode === 'quick');
+  const quick = def.apply(s0, { type: 'model-manager/mode', data: { mode: 'quick' } });
+  check('mode: a repeat returns the same reference',
+    def.apply(quick, { type: 'model-manager/mode', data: { mode: 'quick' } }) === quick);
+  check('mode: switching to hard replaces the state',
+    def.apply(quick, { type: 'model-manager/mode', data: { mode: 'hard' } }).mode === 'hard');
+  const hard = def.apply(quick, { type: 'model-manager/mode', data: { mode: 'hard' } });
+  check('mode: a null event exits', def.apply(hard, { type: 'model-manager/mode', data: { mode: null } }).mode === null);
+  check('mode: an invalid mode value reads as off',
+    def.apply(s0, { type: 'model-manager/mode', data: { mode: 'turbo' } }).mode === null);
+  check('mode: missing data reads as off',
+    def.apply(quick, { type: 'model-manager/mode', data: {} }).mode === null);
+  // The composer chip reads this projection over the Session control stream,
+  // and that stream serves ONLY projections that declare a wire view.
+  check('mode: declares a wire view (the composer chip cannot read it otherwise)',
+    def.wire !== undefined
+      && typeof def.wire.view === 'function'
+      && typeof def.wire.viewSchema?.parse === 'function');
+  check('mode: the wire view returns the state itself',
+    ((state) => def.wire?.view?.(state) === state && state.mode === 'quick')({ mode: 'quick' }));
+  check('mode: stateSchema accepts quick/hard/null and canonicalizes',
+    JSON.stringify(def.stateSchema.parse({ mode: 'hard' })) === '{"mode":"hard"}'
+      && JSON.stringify(def.stateSchema.parse({ mode: null })) === '{"mode":null}'
+      && JSON.stringify(def.stateSchema.parse({})) === '{"mode":null}');
+  check('mode: stateSchema rejects a non-object', throws(() => def.stateSchema.parse('hard')));
+  check('mode: stateSchema rejects an unknown mode', throws(() => def.stateSchema.parse({ mode: 'turbo' })));
+}
 
 function throws(fn) {
   try { fn(); return false; } catch { return true; }

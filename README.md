@@ -2,13 +2,13 @@
 
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
-actually used. Version **0.9.1**.
+actually used. Version **0.10.0**.
 
 ## Highlights
 
 - **Four-role routing.** The delegation label is the contract: a leading `plan:` / `vision:` prefix decides the tier outright; keyword matching is the fallback.
 - **Message-authored `@model` pins.** A direct Chinese/English directive pins a role to a model for the whole session — durable projection, replayed on restart/resume/fork, inherited by children, suppresses failover, never guesses on ambiguity.
-- **One-turn commands.** `/readimage` runs one message (with images) on `vision`; `/quicktask` runs one text message on `execution`; `/hardtask` runs one text message on `planning`, the most capable tier. Each expires after its turn.
+- **One-turn command + sticky modes.** `/readimage` runs one message (with images) on `vision` and expires. `/quicktask` and `/hardtask` are sticky session **modes**: the first message switches every later turn to `execution` / `planning` until turned off — by the **mode chip** that appears beside the plan chip while the mode is on, or `/<name> off`. The mode is durable (survives restart and resume) and `/readimage` still wins its own turn.
 - **Planning-skill escalation.** Invoking `grilling` / `grill-me` puts the session on `planning` for its life. The bundled `/autoplan` skill plans on the planning tier, then implements on `main` with no approval gate.
 - **Auto-delegation policy.** `off` / `balanced` / `eager` system-prompt section teaching the top-level agent to plan and dispatch subagents.
 - **`model_manager` tool.** Read-only `report` / `routes` / `usage` / `client` / `update`, plus a per-session model-usage panel in the session header.
@@ -31,7 +31,7 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-The latest npm release is **0.7.2**; GitHub `main` is already **0.9.1**, so the GitHub and
+The latest npm release is **0.7.2**; GitHub `main` is already **0.10.0**, so the GitHub and
 working-copy forms are how you get the current code. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
 wrong profile is invisible. The Plugins page **Add plugin** field accepts the same four forms
@@ -205,40 +205,70 @@ parsed at `agent/inbox/claimed`, before `model.current()` fixes the first reques
 observer is the 0.1.x fallback and covers a missed claim. `report` and `routes` list active pins
 and their resolved routes.
 
-**Pins compose with the one-turn commands.** The commands choose the *role* for their turn; a pin
+**Pins compose with the commands and modes.** They choose the *role* for their turns; a pin
 chooses the *model* within it. A pinned vision role supplies the pinned model to a `/readimage`
-turn; a `/quicktask` turn leaves a `main` pin untouched (the next plain turn returns to it). An
-unpinned commanded turn walks its role's failover chain; a pinned one keeps the suppression.
+turn; a quick/hard mode's turns are forced onto the mode's role (a `main` pin applies again the
+moment the mode is off). An unpinned commanded turn walks its role's failover chain; a pinned one
+keeps the suppression.
 
 **Harness caveat.** The composer's picker also overwrites the *deployment default*
 (`selectModel` calls `selectForNextRequest` and `agentDefaultModel.saveSelection`), so picking a
 model for one session changes what brand-new sessions start on. That is DSH's behavior, not a
 model-manager pin.
 
-## One-turn commands
+## /readimage (one turn) and the quick/hard modes
 
-`/readimage`, `/quicktask` and `/hardtask` put **one message's turn** on a role, then expire. They are
-real slash commands registered through the harness's `commands` service (the same service `/plan`
-comes from), so they appear in the composer's command autocomplete.
+`/readimage`, `/quicktask` and `/hardtask` are real slash commands registered through the harness's
+`commands` service (the same service `/plan` comes from), so they appear in the composer's command
+autocomplete. `/readimage` puts **one message's turn** on `vision` and expires. `/quicktask` and
+`/hardtask` are **sticky session modes** (0.10.0): the first message carrying the token switches
+the session to the `execution` / `planning` role — that turn and every later one — until the mode
+is turned off.
 
 ### Shared contract
 
 - The override is keyed to the **turn number** at `agent/inbox/claimed` and maintained by
   `agent/pre-step`: every step of the commanded turn runs on the role, tool-loop steps included.
-- A mid-turn steering message without the gesture does **not** cancel it (same turn). The next
-  turn that claims a message without the gesture returns to normal routing.
-- **Process-live only.** Nothing is folded into the durable log; after a restart the next message
-  routes normally. Type the gesture again to command a fresh turn.
-- For its turn the command **outranks plan mode and planning skills** (the most recent explicit
-  instruction). Plan-mode tool restrictions still apply — only the model changes.
+  A mid-turn steering message without the gesture does **not** cancel it (same turn).
+- While any of them is in force it **outranks plan mode and planning skills** (the most recent
+  explicit instruction). Plan-mode tool restrictions still apply — only the model changes.
 - Subagent sessions are unaffected; a child's routing stays label-driven.
-- At the end of the turn the manager **hands back the composer pick** remembered before the
-  override — a UI courtesy, not a routing veto: the next plain turn routes by role again. A pick
-  made *after* (or between) commanded turns is newer and is handed back instead, never clobbered
-  by a stale memory; consecutive commanded turns keep the original restore. On the 0.1.x rewrite
-  path nothing was durably selected, so the hand-back is a no-op.
+- The manager **hands back the composer pick** remembered before the override — a UI courtesy,
+  not a routing veto: the next plain turn routes by role again. A pick made *after* is newer and
+  is handed back instead, never clobbered by a stale memory. On the 0.1.x rewrite path nothing
+  was durably selected, so the hand-back is a no-op.
 - A command whose role resolves to **no models is inert everywhere**: the handler refuses, the
   cheat sheet stays quiet, and the plain-text gesture does not bind.
+
+### The quick/hard mode contract (0.10.0)
+
+- **Entering.** `/quicktask <text>` (or `/hardtask <text>`) forwards the message as before AND
+  latches the mode; a **bare** `/<name>` latches without sending anything (the button depends on
+  this); a plain-text gesture works when the commands service is absent. Latching the other mode
+  **switches** — it replaces the entry, never stacks.
+- **Staying.** Every later top-level turn of the session routes on the mode's role, plain
+  messages included, with the command's force authority (failover walks that role's chain). A
+  message pin applies again the moment the mode is off.
+- **Leaving.** `/<name> off` (the bare word on the token's own line; `off` works even with the
+  manager disabled or the role empty, and is idempotent), the **mode button** in the composer
+  (below), or switching sessions. `agent/disposed` cleans the live state.
+- **Durable.** Every change appends a `model-manager/mode` event; the `modelManagerMode`
+  projection folds it, so the mode **survives restart and resume** (a new conversation always
+  starts normal, and a re-latched mode has no pre-mode pick to restore). The engine re-latches
+  lazily from the folded log. While a mode is on, consecutive turns do not hand the pick back —
+  the hand-back happens once, at mode exit.
+- **The mode chip.** Exactly like the plan chip: **nothing renders in normal mode**, and while a
+  quick/hard mode is latched a chip appears in the empty `conversation.input.left` slot of the
+  composer's bottom tool row, beside the plan chip, labelled 快速 / 深度. Clicking it **turns the
+  mode off** — the mode is entered by typing the command, never by the chip. It reads the
+  `modelManagerMode` projection (which the Host serves over the Session control stream, so the
+  projection declares a `wire` view) and the live config (hidden when the manager is
+  disabled/advisory or the active mode's command name is blank), and closes by executing
+  `/<name> off` through `remote.commands.execute` — the same chain the plan chip uses for
+  `/plan off`.
+- **Precedence.** `/readimage` still wins its own turn (the image is physically present); the
+  mode latches behind it and resumes. The mode outranks plan mode and planning skills for the
+  session's turns while it is on; once off, plan mode (if still active) routes again.
 
 ### /readimage
 
@@ -256,14 +286,16 @@ execution fallback when vision is empty); `report` names the trigger `command:re
 
 ### /quicktask
 
-Puts the turn on `execution` (the 执行 role) — the cheap end, for the request that does not
-deserve the main model ("rename this variable", "what does this error mean"). What differs:
+Switches the session to `execution` (the 执行 role) — the cheap end, for the stretch of work that
+does not deserve the main model ("rename this variable", "what does this error mean"). Every turn
+after the switch runs there until the mode is off. What differs:
 
 - **Text only, on purpose.** No attachment support is declared; the executor refuses an
   invocation carrying attachments before dispatch, and the handler defends the same contract
   defensively. An image belongs to `/readimage`.
 - **No admission gate to bypass.** It forwards plain text, so the registration is mostly
-  convenience (palette, hint); a plain-text `/quicktask` gesture routes identically.
+  convenience (palette, hint); a plain-text `/quicktask` gesture switches the mode identically,
+  and `/quicktask off` (plain text or command) exits it.
 - **Failover walks the execution chain**; there is no fallback below execution (it *is* the
   fallback).
 - **Two tokens, one message:** a message carrying both `/readimage` and `/quicktask` binds
@@ -272,25 +304,25 @@ deserve the main model ("rename this variable", "what does this error mean"). Wh
   resolves a config pointing several commands at one name itself: the earlier command in the
   order read-image → hard-task → quick-task keeps the name, the later is skipped with a warning.
 
-`report` names the trigger `command:quicktask` and prints a `Quick-task command:` block; `routes`
-prints a line per command (or says it is disabled / not registered).
+`report` names the trigger `mode:quick` and prints a `Quick/Hard mode:` block while the mode is
+latched; `routes` prints a line per command (or says it is disabled / not registered).
 
 ### /hardtask
 
-Puts the turn on `planning` (the 规划 role) — the capable end, for the request that deserves the
-most capable model the profile has (a root-cause investigation, an architecture decision, a
-research-and-synthesize task). It is a **model choice, not a mode**: only the model serving the
-turn changes. What differs from `/quicktask`:
+Switches the session to `planning` (the 规划 role) — the capable end, for the stretch of work that
+deserves the most capable model the profile has (a root-cause investigation, an architecture
+decision, a research-and-synthesize task). Like `/quicktask` it is a **model choice, not plan
+mode**: only the model serving the turns changes. What differs from `/quicktask`:
 
 - **Text only, on purpose.** No attachment support is declared; the executor refuses an
   invocation carrying attachments before dispatch, and the handler defends the same contract
   defensively. An image belongs to `/readimage`.
-- **Not plan mode.** `/hardtask` changes only the *model* serving its turn. Plan mode is the
-  harness's own `/plan` command — its own tool restrictions, its whole-session life — and
-  `/hardtask` never enters or leaves it: the manager only ever **reads** the plan-mode
+- **Not plan mode.** `/hardtask` changes only the *model* serving the session's turns. Plan
+  mode is the harness's own `/plan` command — its own tool restrictions, its whole-session life
+  — and `/hardtask` never enters or leaves it: the manager only ever **reads** the plan-mode
   controller, it has no write path. `/plan` stays the one and only way to enter planning mode.
-  If plan mode happens to be active, a `/hardtask` turn rides the same tier anyway (both name
-  the planning role), and the next plain turn returns to plan mode's route.
+  While the hard mode is latched it outranks plan mode's routing; once the mode is off, plan
+  mode (if still active) routes planning again — the same tier, by plan mode's own authority.
 - **Failover walks the planning chain** (there is no fallback below planning — the vision role
   falls back to execution, planning does not).
 - **Two tokens, one message:** `/hardtask` beats `/quicktask` (a hard task that lands on the
@@ -299,16 +331,18 @@ turn changes. What differs from `/quicktask`:
 - **Name collisions are first-wins** in the order read-image → hard-task → quick-task, exactly
   like the other commands.
 
-`report` names the trigger `command:hardtask` and prints a `Hard-task command:` block; `routes`
-prints a line per command (or says it is disabled / not registered).
+`report` names the trigger `mode:hard` and prints a `Quick/Hard mode:` block while the mode is
+latched; `routes` prints a line per command (or says it is disabled / not registered).
 
 **Configuration.** `strategy.readImageCommand` (default `'readimage'`),
 `strategy.quickTaskCommand` (default `'quicktask'`) and `strategy.hardTaskCommand` (default
-`'hardtask'`); an explicit `''` disables both the command and the gesture. Names are trimmed,
-lowercased, and must be kebab-case starting with a letter (`[a-z][a-z0-9]*(-[a-z0-9]+)*`); an
-invalid name warns and disables the feature. A Settings save re-registers the command under the
-new name immediately. All three register even with `enabled: false` (only the model switch stops);
-the refusals live in the handler.
+`'hardtask'`); an explicit `''` disables both the command and the gesture — and an emptied name
+also makes a latched mode inert (routing falls back to the role routes until a name returns).
+Names are trimmed, lowercased, and must be kebab-case starting with a letter
+(`[a-z][a-z0-9]*(-[a-z0-9]+)*`); an invalid name warns and disables the feature. A Settings save
+re-registers the command under the new name immediately. All three register even with
+`enabled: false` (only the model switch stops; `off` still works); the refusals live in the
+handler. The mode button needs no configuration of its own — it reads the same names and roles.
 
 ## Planning skills and /autoplan
 
@@ -388,7 +422,7 @@ The read-only `model_manager` tool has five actions:
 | Action | Returns |
 | --- | --- |
 | `report` (default) | A `Top-level agents` table (session, role, model, reason, live status, composer/default origin), active message pins, planning-skill and one-turn-command triggers, then the per-subagent table (child, role, model, reason, status, label) and subagent-only totals by role/model. Carries an update line only when a newer release exists. |
-| `routes` | Role table (effective models, `note`), shared `pick`, mode, live directives with Chinese/English examples, auto-delegation level, planning-skill list, the one-turn commands, autoplan registration, routing transport, update status, the allow-list audit with YAML for unlisted routes, the vision image-capability check, and the first 8 keywords of each list. |
+| `routes` | Role table (effective models, `note`), shared `pick`, mode, live directives with Chinese/English examples, auto-delegation level, planning-skill list, the turn commands (one-turn `/readimage`, mode `/quicktask`+`/hardtask`), autoplan registration, routing transport, update status, the allow-list audit with YAML for unlisted routes, the vision image-capability check, and the first 8 keywords of each list. |
 | `usage` | Request and subagent counts per role/model across the whole process, including top-level turns. |
 | `client` | Whether the Host composed the Web client half into the browser boot graph, the bundle route, and the graph revision. Use it when the settings card does not appear. |
 | `update` | Forces a fresh update check; installed vs latest, registry, timestamp, and the paste-ready upgrade command with the live profile name. |
@@ -694,8 +728,8 @@ logged at boot).
 npm test
 ```
 
-Runs the suites in child processes and aggregates the result — **2135 assertions** across
-**22 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
+Runs the suites in child processes and aggregates the result — **2386 assertions** across
+**23 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
 scripts — no framework, no dependency beyond Node, no network, nothing written outside the repo.
 Two optionally pin expectations against the **real** harness internals (`dsh-subagent`'s
 `resolveChildAgentOptions` and the allow-list gate); `test/paths.mjs` finds DSH from the `dsh`
@@ -706,26 +740,30 @@ when neither resolves.
 | --- | --- | --- |
 | `packaging` | 37 | Scoped-name agreement across all halves, publishability, the semver runtime gate, tarball completeness, and the shared release plumbing (client `VERSION`, packument path, patch defaults). |
 | `routing` | 10 | The four roles route as documented; prefix beats keywords; explicit child route respected; tool and both prompt sections register; malformed configs survive. |
-| `delegation` | 43 | Policy normalization, section registration/order, every rendering gate, tier awareness, and the omit-`provider` rule. |
+| `delegation` | 46 | Policy normalization, section registration/order, every rendering gate, tier awareness, and the omit-`provider` rule. |
 | `update` | 58 | Version parsing/comparison, config normalization, the check end-to-end with mocked fetch, status lines, log levels, scheduling, and volatile re-arm. |
 | `edge` | 557 | Hostile configs, keyword anchoring, the prefix rule, `[]`-disables vs absent-defaults, the pick migration, rotation/ownership rules, volatile reload, every reason string, report/usage/routes output, allow-list YAML round-trip. |
-| `failover` | 28 | The chain and every guard (terminal codes, downstream passthrough, per-step cap, round-robin wrap, single-model/disabled roles) and per-(session, role) cursor isolation. |
-| `client-structure` | 37 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly three surfaces, drives the settings form, renders usage, and pins the shared-`pick` card shape. |
+| `failover` | 30 | The chain and every guard (terminal codes, downstream passthrough, per-step cap, round-robin wrap, single-model/disabled roles) and per-(session, role) cursor isolation. |
+| `client-structure` | 69 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly four surfaces (settings card, usage, update chip, composer mode chip), drives the settings form, renders usage, and pins the mode chip's cycle, guards, failures, locale, and tokens. |
 | `client-diagnostic` | 17 | Every branch of `model_manager` action `client`, including a bundle the Host will not serve and one serving the wrong id. |
-| `usage-projection` | 44 | The four projections under their own keys, the per-session usage fold (bucket sums, unsafe-count refusal, stream recovery, per-route attribution, immutability, schema rejection). |
+| `usage-projection` | 57 | The five projections under their own keys (usage, selection, planning skill, directives, quick/hard mode), the per-session usage fold (bucket sums, unsafe-count refusal, stream recovery, per-route attribution, immutability, schema rejection), and the mode fold. |
 | `directive-parser` | 52 | Chinese/English role-first/mention-first parsing, all aliases, keep/clear gestures, exclusions, patch folding, provider-qualified splitting, and catalog resolution cases. |
 | `message-directives` | 44 | Real-engine pins: selection before the first 0.2 request, composer precedence, durable replay/override/clear, parent/child inheritance, no rotation consumption, pinned/unpinned failover, 0.1 fallback, diagnostics. |
 | `explicit-selection` | 25 | Composer selections no longer veto `main` under hybrid/managed; rotation not secretly consumed; the top-level report table and reason-column padding. |
-| `planning-skills` | 99 | The skill → planning escalation: the event fold over all three records, config normalization, the projection, the live pre-step signal, the durable signal, plan-mode precedence, and both diagnostic surfaces. |
+| `planning-skills` | 100 | The skill → planning escalation: the event fold over all three records, config normalization, the projection, the live pre-step signal, the durable signal, plan-mode precedence, and both diagnostic surfaces. |
 | `autoplan-skill` | 46 | The frontmatter parser, the shipped definition satisfying the runtime contract and carrying its load-bearing instructions, registration and every degradation, and the invariant that `/autoplan` is not a planning skill. |
 | `model-select` | 26 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, and the 0.1.x rewrite fallback. |
+| `subagent-catalog` | 19 | DSH 0.2.x subagent surface: `subagentCatalog` projection, header lineage, runInfo parent, and the 0.1.x fallbacks. |
 | `readimage` | 178 | The gesture helper and name normalizer, command registration/re-arm, handler forwarding and every refusal, the turn-keyed override lifecycle, composer hand-back and newer-pick rules, precedence, and the 0.1.x path. |
-| `quicktask` | 183 | The shared machinery on execution: text-only contract, every refusal, the override lifecycle, both-gesture precedence, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
-| `hardtask` | 201 | The shared machinery on planning: text-only contract, every refusal, the override lifecycle, both-gesture precedence both ways, the model-choice-not-plan-mode invariant, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
-| `pin-command` | 92 | Pin × one-turn-command composition on the real engine: pinned vision/execution serving commanded turns, pins surviving turns and restart, failover suppression, clear gestures, the 0.1.x path, and the composer policy end-to-end. |
+| `mode-command` | 103 | The sticky modes: the `off` grammar, the handler's latch/exit/forward, sticky routing at both seams, the restore-at-exit lifecycle, precedence over plan mode/skills/pins and under `/readimage`, durability (events, re-latch, queued flush), report/routes/cheat-sheet surfaces, the 0.1.x path, and disposal. |
+| `quicktask` | 231 | The quick mode on execution: text-only contract, every refusal, the mode lifecycle, both-gesture precedence, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
+| `hardtask` | 251 | The hard mode on planning: text-only contract, every refusal, the mode lifecycle, both-gesture precedence both ways, the model-choice-not-plan-mode invariant, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
+| `pin-command` | 102 | Pin × mode-command composition on the real engine: pinned vision/execution serving mode turns, pins surviving modes and restart, failover suppression, clear gestures, the 0.1.x path, and the composer policy end-to-end. |
+| `check` | 240 | Model check: modalities, live ping, HTTP route, tool action. |
+| `client-check` | 86 | Client model check section: fetch contract and input-modality write ops. |
 
 The `readimage` count (178) is without a DSH install; with one, two extra grammar pins bring it to
-180.
+180 (the totals above include them).
 
 ## Limitations
 
@@ -735,7 +773,7 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **Failover is per request, not per step, on DSH 0.2.x** (route fixed at preparation); 0.1.x keeps the same-step retry.
 - **Directive resolution depends on the live catalog.** A bare id can become unknown/ambiguous if providers change; qualified pins are stable; unresolved pins preserve the route and suppress failover. Image admission precedes any directive switch, so a directive cannot rescue an already-rejected attachment.
 - **`/autoplan` is a workflow, not enforcement.** The model decides how faithfully to follow the body; the plugin guarantees only the tiers. A project-level skill file overrides it.
-- **One-turn overrides are process-live**; a restart loses an in-flight commanded turn's routing.
+- **`/readimage` overrides are process-live**; a restart loses an in-flight commanded turn's routing. The quick/hard modes are durable instead — a restart or resume re-latches them from the folded `model-manager/mode` events (with no pre-mode composer pick to restore).
 - **Images need the command path on a text-only current model** (the admission gate refuses them before any routing hook); the plain-text gesture routes text only.
 - **The commands need a `commands` service**; without one they degrade to gesture-only text routing, and images have no path while a text-only model is selected.
 - **`hybrid` compares routes by value**, so a child deliberately naming the parent's route is indistinguishable from inheritance and is rewritten.
@@ -773,4 +811,5 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.8.0** — the delegation policy now sends small mechanical units to the fast, cheap execution tier; a Model check section (plus `model_manager` action `check` and `POST /model-manager/api/check`) reports registered/advertised/input modalities with an optional live one-token ping, and edits pi-ai/deepseek input modalities in place.
 - **0.8.1** — Model check redesigned after feedback: the declared config and the endpoint's actual capability are reported separately (a config that says text-only no longer masquerades as a verdict), the one-token ping is fixed (`INVALID_PREPARED_CALL`), and a real **image probe** tests what the endpoint accepts — reading each stream to its terminal chunk so a provider refusal is a failure carrying the gateway's message, not a false ok, and falling back to a **direct gateway probe** (live settings profile + resolved credential) so a text-only-declared model still gets an honest image verdict with no config change. ONE **实测** button beside the model select runs everything (the separate free-read button is gone; its facts ride along in the probe response); detection never writes config; the probe image is 16×16 because the qwen-omni family rejects sides ≤10px; and a request that succeeds without counting the image is reported as **ignored** (the gateway dropped it — observed on glm-5), so a silent-drop route is never configured as image-capable. Saves are stated to land in `cordis.patch.yml`, live without a restart, and a custom model entry can be deleted straight from the card (role references cleaned). Config-declared pi-ai providers (custom gateways the llm discovery refuses) resolve their settings layout through the provider form itself, so their editors work too.
 - **0.9.0** — `/hardtask`, the one-turn command's capable end (planning, text only): the turn carrying it runs on the planning role's model — the profile's most capable tier — for one turn only, then routing returns to normal. A model choice, not a mode: `/plan` remains the only way to enter plan mode, and the manager only ever reads the plan-mode controller. Precedence `/readimage` > `/hardtask` > `/quicktask` when one message carries two tokens; `strategy.hardTaskCommand` configures or disables it like its siblings.
+- **0.10.0** — `/quicktask` and `/hardtask` become sticky session **modes**: the first message carrying the token switches every later turn of the session to the execution / planning role until it is turned off — by the **mode chip** that appears in the composer's bottom tool row (`conversation.input.left`, beside the plan chip) only while the mode is on, by `/<name> off`, or by latching the other mode. A bare `/<name>` latches without sending a message. The mode is durable (`model-manager/mode` log events + the `modelManagerMode` projection): it survives restart and resume, a new conversation starts normal, and the remembered composer pick is handed back once, at mode exit. `/readimage` stays one-turn and still wins its own turn. Trigger `mode:quick` / `mode:hard`, a `Quick/Hard mode:` report block, routes/cheat-sheet wording, and a new `mode-command` suite (103 assertions) beside the rewritten command suites.
 - **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still serves 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.

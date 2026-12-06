@@ -1,4 +1,9 @@
 {
   "title": "Model manager",
-  "description": "Assign models to planning, execution, vision and main roles, and see which model each subagent used."
+  "description": "Assign models to planning, execution, vision and main roles, and see which model each subagent used.",
+  "modeNormal": "Normal",
+  "modeQuick": "Quick",
+  "modeHard": "Hard",
+  "modeButtonTitle": "The {mode} mode is on. Click to turn it off.",
+  "modeErrorPrefix": "Mode switch failed:"
 }

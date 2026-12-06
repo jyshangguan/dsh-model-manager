@@ -345,8 +345,8 @@ console.log('--- E. packaging ---');
     (manifest.files ?? []).join(', '));
   check('E3  the shipped SKILL.md parses to the registered name',
     parseSkillMarkdown(SKILL_TEXT)?.name === 'autoplan');
-  check('E4  the manifest carries the 0.9 line',
-    /^0\.9\.\d+$/.test(manifest.version), manifest.version);
+  check('E4  the manifest carries the 0.10 line',
+    /^0\.10\.\d+$/.test(manifest.version), manifest.version);
 }
 
 console.log(`\nTALLY: ${passed} passed, ${failed} failed`);
