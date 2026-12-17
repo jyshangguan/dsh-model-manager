@@ -2,7 +2,7 @@
 
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
-actually used. Version **0.10.0**.
+actually used. Version **0.10.2**.
 
 ## Highlights
 
@@ -13,7 +13,7 @@ actually used. Version **0.10.0**.
 - **Auto-delegation policy.** `off` / `balanced` / `eager` system-prompt section teaching the top-level agent to plan and dispatch subagents.
 - **`model_manager` tool.** Read-only `report` / `routes` / `usage` / `client` / `update`, plus a per-session model-usage panel in the session header.
 - **npm update checks.** Surfaced in the host log, the tool, the settings card, and a session-header chip.
-- **Web settings card.** Volatile hot-reload edits. Works on DSH 0.1.x (request rewrite) and 0.2.x (`agent.model.select()`).
+- **Web settings card.** Volatile hot-reload edits. Works on DSH 0.1.x (request rewrite) and 0.2.x/0.3.x (`agent.model.select()`).
 
 ## Install
 
@@ -31,9 +31,9 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-The latest npm release and GitHub `main` are both **0.10.0**, so `@latest`, the GitHub form and a
-working copy all give you the current code — no build step, and the registry tarball is the same
-tree that `main` holds. Use the profile your app actually boots:
+GitHub `main` is **0.10.2**; the npm `@latest` release follows on publish (until then it
+serves 0.10.0), so the GitHub form and a working copy give you the current code — no build
+step, and the registry tarball is the same tree that `main` holds. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
 wrong profile is invisible. The Plugins page **Add plugin** field accepts the same four forms
 (package name, `github:…` or an `https://github.com/…` URL, absolute directory, local `.tgz`).
@@ -150,9 +150,9 @@ and both kinds of respected route leave the rotation where it was.
 
 **Selection strategy** (`pick`) is one top-level value for every role: `first` (default) treats each list as a failover chain; `round-robin` rotates across it. The failover cursor is tracked per **(session, role)**, so one tier's wear never pushes another tier off its first model. Rotation counters are per-role and per-process (reset on restart); routing is per LLM request, so a `round-robin` role can rotate between the steps of one turn.
 
-**Failover** (`agent/request-error`): downstream recovery (same-model retry, compaction, image offload) is asked first and stays authoritative; only when all decline does the manager advance the role's cursor — on provider failures (`SERVER`, `RATE_LIMIT`, `TIMEOUT`, `AUTH`, `QUOTA`, `HTTP_5xx`, …), never on `ABORTED`, `INVALID_REQUEST` or `IMAGE_OFFLOAD_REQUIRED`. At most 3 switches per step; under `first` the chain walks to its end and stops (no wrap), `round-robin` wraps; a pinned attempt suppresses failover entirely.
+**Failover** (`agent/request-error`): downstream recovery (same-model retry, compaction, image offload) is asked first and stays authoritative; only when all decline does the manager advance the role's cursor — on provider failures (`SERVER`, `RATE_LIMIT`, `TIMEOUT`, `AUTH`, `QUOTA`, `HTTP_5xx`, …), never on `ABORTED`, `INVALID_REQUEST` or `IMAGE_OFFLOAD_REQUIRED`. At most 3 switches per step and at most 3 automatic continuations per failure episode; under `first` the chain walks to its end and stops (no wrap), `round-robin` wraps; a pinned attempt suppresses failover entirely. On DSH 0.2.x the failed step ends after the selection and the manager bridges the boundary with one automatic continuation turn (source `model-manager-failover`), so the task resumes on the next model without waiting for the user; a successful response or a fresh human prompt resets the continuation budget.
 
-**DSH 0.2 selection contract.** 0.2 fixes provider/model/reasoningEffort at step preparation and aborts a turn whose `agent/request` proposes another route, so the manager selects with `agent.model.select()` at `agent/inbox/claimed` (before the first step) and corrects later steps at `agent/pre-step`; `agent/request` is observe-only. On 0.1.x (no selection surface) it rewrites the request as before. On 0.2.x a failure advances the cursor and selects the next model for the *next* request — the failing step ends rather than retrying a known-down model; 0.1.x keeps the same-step retry. `routes` reports the live transport on its `Routing transport:` line.
+**DSH 0.2 selection contract.** 0.2 fixes provider/model/reasoningEffort at step preparation and aborts a turn whose `agent/request` proposes another route, so the manager selects with `agent.model.select()` at `agent/inbox/claimed` (before the first step) and corrects later steps at `agent/pre-step`; `agent/request` is observe-only. On 0.1.x (no selection surface) it rewrites the request as before. On 0.2.x a failure advances the cursor, selects the next model for the *next* request, and then sends one automatic continuation message (`model-manager-failover`) from the failed turn's idle boundary — the failing step still ends rather than retrying a known-down model, but the task continues on the next model at once. 0.1.x keeps the same-step retry. `routes` reports the live transport on its `Routing transport:` line.
 
 **Vision → execution fallback.** With `vision.models` empty, vision requests are served from the execution role's models (role still recorded `vision`, using execution's rotation counter); `routes` marks the role `(via execution)`, and passes through if execution is empty too. `routes` also audits the effective vision route's image capability through the `llm` service (`ok` / `NO IMAGES` / `unknown` / `unresolved`); boot warns only for `NO IMAGES`.
 
@@ -509,6 +509,13 @@ the selected model advertises reasoning efforts. When the card cannot show value
 unavailable namespace, read-only deployment, catalog loading/empty/failed) it renders a notice
 instead of blanking the slot.
 
+The options are the host's **shared model catalog** — `remote.models.catalog()` on DSH 0.2.3+
+(the same catalog the composer sees), with `remote.session.modelCatalog()` kept for older builds.
+Only registered providers and the models they actually advertise are offered, so dormant pi-ai
+providers and models absent from the Models page cannot leak into the pickers. The configurable-
+provider directory is still read, but only for its settings target (`settingsNs` / `settingsPath`)
+and per-model input-modality hints — never as the option list.
+
 The card body is three **collapsible sections** (collapsed by default; the header button unfolds
 each one, and a no-form render still offers the third): **模型配置** — the four role editors
 (the models each role uses, in fallback order); **使用方式** — the shared selection strategy,
@@ -729,7 +736,7 @@ logged at boot).
 npm test
 ```
 
-Runs the suites in child processes and aggregates the result — **2386 assertions** across
+Runs the suites in child processes and aggregates the result — **2421 assertions** across
 **23 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
 scripts — no framework, no dependency beyond Node, no network, nothing written outside the repo.
 Two optionally pin expectations against the **real** harness internals (`dsh-subagent`'s
@@ -753,7 +760,7 @@ when neither resolves.
 | `explicit-selection` | 25 | Composer selections no longer veto `main` under hybrid/managed; rotation not secretly consumed; the top-level report table and reason-column padding. |
 | `planning-skills` | 100 | The skill → planning escalation: the event fold over all three records, config normalization, the projection, the live pre-step signal, the durable signal, plan-mode precedence, and both diagnostic surfaces. |
 | `autoplan-skill` | 46 | The frontmatter parser, the shipped definition satisfying the runtime contract and carrying its load-bearing instructions, registration and every degradation, and the invariant that `/autoplan` is not a planning skill. |
-| `model-select` | 26 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, and the 0.1.x rewrite fallback. |
+| `model-select` | 45 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, its automatic continuation (sent on idle, capped, reset on success, skipped after a manual pick, and continuing from a failed inherited first-step route), and the 0.1.x rewrite fallback. |
 | `subagent-catalog` | 19 | DSH 0.2.x subagent surface: `subagentCatalog` projection, header lineage, runInfo parent, and the 0.1.x fallbacks. |
 | `readimage` | 178 | The gesture helper and name normalizer, command registration/re-arm, handler forwarding and every refusal, the turn-keyed override lifecycle, composer hand-back and newer-pick rules, precedence, and the 0.1.x path. |
 | `mode-command` | 103 | The sticky modes: the `off` grammar, the handler's latch/exit/forward, sticky routing at both seams, the restore-at-exit lifecycle, precedence over plan mode/skills/pins and under `/readimage`, durability (events, re-latch, queued flush), report/routes/cheat-sheet surfaces, the 0.1.x path, and disposal. |
@@ -771,7 +778,7 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **Label-driven, not content-driven.** The plugin cannot read a child's message blocks at request time, so an image delegation whose label has no vision keyword is `execution`.
 - **Leading-boundary matching matches word prefixes** (`plan` in `"planet"`); first match wins, vision before planning. Two lists cannot express finer precedence.
 - **The planning-skill trigger is sticky, no exit gesture.** Start a new session or set `planningSkills: []`; a model-invoked skill escalates only from the next request.
-- **Failover is per request, not per step, on DSH 0.2.x** (route fixed at preparation); 0.1.x keeps the same-step retry.
+- **Failover is per request, not per step, on DSH 0.2.x** (route fixed at preparation); the manager bridges the turn boundary with one automatic continuation message (a user-role notice, source `model-manager-failover`) naming the failed and the new model. 0.1.x keeps the same-step retry.
 - **Directive resolution depends on the live catalog.** A bare id can become unknown/ambiguous if providers change; qualified pins are stable; unresolved pins preserve the route and suppress failover. Image admission precedes any directive switch, so a directive cannot rescue an already-rejected attachment.
 - **`/autoplan` is a workflow, not enforcement.** The model decides how faithfully to follow the body; the plugin guarantees only the tiers. A project-level skill file overrides it.
 - **`/readimage` overrides are process-live**; a restart loses an in-flight commanded turn's routing. The quick/hard modes are durable instead — a restart or resume re-latches them from the folded `model-manager/mode` events (with no pre-mode composer pick to restore).
@@ -814,3 +821,5 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.9.0** — `/hardtask`, the one-turn command's capable end (planning, text only): the turn carrying it runs on the planning role's model — the profile's most capable tier — for one turn only, then routing returns to normal. A model choice, not a mode: `/plan` remains the only way to enter plan mode, and the manager only ever reads the plan-mode controller. Precedence `/readimage` > `/hardtask` > `/quicktask` when one message carries two tokens; `strategy.hardTaskCommand` configures or disables it like its siblings.
 - **0.10.0** — `/quicktask` and `/hardtask` become sticky session **modes**: the first message carrying the token switches every later turn of the session to the execution / planning role until it is turned off — by the **mode chip** that appears in the composer's bottom tool row (`conversation.input.left`, beside the plan chip) only while the mode is on, by `/<name> off`, or by latching the other mode. A bare `/<name>` latches without sending a message. The mode is durable (`model-manager/mode` log events + the `modelManagerMode` projection): it survives restart and resume, a new conversation starts normal, and the remembered composer pick is handed back once, at mode exit. `/readimage` stays one-turn and still wins its own turn. Trigger `mode:quick` / `mode:hard`, a `Quick/Hard mode:` report block, routes/cheat-sheet wording, and a new `mode-command` suite (103 assertions) beside the rewritten command suites.
 - **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still served 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.
+- **0.10.1** — DSH 0.3 compatibility: `readAllowList` now speaks the 0.3 `subagentModelSelection` API (`allowedRoutes()` — `undefined` means the setting is disabled, a throw is a configuration fault) with the 0.2 `current()` path kept as a fallback, and the supported-DSH peer range widens to `<0.4.0`. The settings card now reads the 0.2.3+ host catalog (`remote.models.catalog()`) instead of the removed `remote.session.modelCatalog()`, so its pickers offer only the user's model library — not every dormant pi-ai provider and its full installed catalog. 0.3.0-rc.3 was verified live before the widening: role routing, the `model_manager` tool, and the npm update check all work on it.
+- **0.10.2** — failover no longer stops the task on DSH 0.2.x/0.3.x. After the same-model retries are exhausted the manager selects the next route and, once the failed turn goes idle, sends one automatic `model-manager-failover` continuation message, so the next request runs on the new model without a user "继续". At most 3 automatic continuations per failure episode; a successful response or a fresh human prompt resets the budget, and a manual selection after the failure wins. Also fixes the case where the failed request ran a route outside the role chain (subagent first-step inherited route, mid-turn role change): the continuation targets the role's already-selected next route instead of giving up.

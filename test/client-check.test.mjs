@@ -119,10 +119,15 @@ let lastLocale;
  * Settings card plus every write the input editor performed.
  *
  * `providers` is what `listConfigurableProviders` returns (each carrying
- * settingsNs/settingsPath), `models[provider]` what `discoverModels` returns,
- * `sessionGroups` what the session catalog upgrades the store with, and
- * `forms[ns].snapshot` the provider form snapshot the editor reads. A
- * `forms[ns].mutate` function runs after the call is recorded, so a test can
+ * settingsNs/settingsPath), `models[provider]` what `discoverModels` returns
+ * (metadata and modality hints only), `catalogGroups` what the host
+ * `models.catalog()` returns (`sessionGroups` is kept as an alias for older
+ * tests), and `forms[ns].snapshot` the provider form snapshot the editor
+ * reads. When no explicit catalog is supplied, the tests' directory models
+ * stand in for it so the many non-catalog tests still get pickers. Passing
+ * `legacyCatalog: true` drops the modern namespace to exercise the old
+ * `session.modelCatalog()` spelling. A `forms[ns].mutate` function runs after
+ * the call is recorded, so a test can
  * flip the snapshot the way a real write does.
  */
 async function mount(config) {
@@ -133,6 +138,16 @@ async function mount(config) {
   const mutateCalls = [];
   const pluginMutateCalls = [];
   const forms = config.forms ?? {};
+  const providerName = (id) => {
+    const found = (config.providers ?? []).find((provider) => provider?.provider === id);
+    return typeof found?.displayName === 'string' && found.displayName !== '' ? found.displayName : id;
+  };
+  const catalogGroups = config.catalogGroups ?? config.sessionGroups
+    ?? Object.entries(config.models ?? {}).map(([id, models]) => ({
+      id,
+      name: providerName(id),
+      models,
+    }));
   const services = {
     configForms: {
       get(ns) {
@@ -153,6 +168,35 @@ async function mount(config) {
       whileServed: () => undefined,
     },
   };
+  const remote = {
+    $on: () => () => {},
+    llm: {
+      listConfigurableProviders: async () => ({ ok: true, value: config.providers ?? [] }),
+      discoverModels: async (ns, request) => {
+        // A config-declared pi-ai provider has no installed catalog, so the
+        // llm discovery REFUSES it instead of answering from knowledge —
+        // the exact live behaviour behind the form-probe fallback.
+        if ((config.discoverRefuses ?? []).includes(request?.provider)) {
+          return { ok: false, error: { code: 'llm/model-discovery-rejected', message: 'pi-ai ships no catalog' } };
+        }
+        return {
+          ok: true,
+          value: (config.models ?? {})[request?.provider] ?? [],
+        };
+      },
+    },
+    session: {
+      modelCatalog: async () => ({
+        ok: true,
+        value: { groups: config.legacyCatalog === true ? catalogGroups : [], failures: [] },
+      }),
+    },
+  };
+  if (config.legacyCatalog !== true) {
+    remote.models = {
+      catalog: async () => ({ ok: true, value: { groups: catalogGroups, failures: [] } }),
+    };
+  }
   const ctx = {
     effect: (fn) => { const disposer = fn(); return () => { if (typeof disposer === 'function') disposer(); }; },
     inject(deps, cb) {
@@ -178,27 +222,7 @@ async function mount(config) {
       inject: (name, cb) => (name === 'settings.section' ? cb() : () => {}),
       register: (options, Component) => { registrations.push({ options, Component }); return () => {}; },
     },
-    remote: {
-      $on: () => () => {},
-      llm: {
-        listConfigurableProviders: async () => ({ ok: true, value: config.providers ?? [] }),
-        discoverModels: async (ns, request) => {
-          // A config-declared pi-ai provider has no installed catalog, so the
-          // llm discovery REFUSES it instead of answering from knowledge —
-          // the exact live behaviour behind the form-probe fallback.
-          if ((config.discoverRefuses ?? []).includes(request?.provider)) {
-            return { ok: false, error: { code: 'llm/model-discovery-rejected', message: 'pi-ai ships no catalog' } };
-          }
-          return {
-            ok: true,
-            value: (config.models ?? {})[request?.provider] ?? [],
-          };
-        },
-      },
-      session: {
-        modelCatalog: async () => ({ ok: true, value: { groups: config.sessionGroups ?? [], failures: [] } }),
-      },
-    },
+    remote,
   };
   exported.apply(ctx);
   await new Promise((resolve) => setTimeout(resolve, 25));
@@ -542,9 +566,9 @@ console.log('\n3. probes: one click, both rows');
 // ---- 4. default selection --------------------------------------------------
 console.log('\n4. default selection and option ordering');
 {
-  // The session catalog sorts a provider with no directory entry first, and
-  // that is exactly what used to be selected — leaving the editor read-only
-  // with '—' placeholders on first paint.
+  // The host catalog sorts a provider with no directory entry first. The
+  // configured role route still wins the default selection, because only it
+  // resolves to a settings layout and stays editable rather than read-only.
   const sessionGroups = [
     { id: 'aaa-session-only', name: 'Session Only', models: [{ id: 'x1' }] },
     { id: 'pkucorpus', name: 'PKU Corpus', models: [{ id: 'm1' }] },
@@ -574,12 +598,11 @@ console.log('\n4. default selection and option ordering');
       && !json(tree).includes('dsh-model-manager.checkInputReadOnly'),
     JSON.stringify(json(tree).slice(0, 200)));
   const groups = (select?.children ?? []).filter((child) => child?.type === 'optgroup');
-  check('directory-backed groups list first, session-only groups after',
-    groups[0]?.props?.label === 'PKU Corpus' && groups[1]?.props?.label === 'Session Only',
+  check('the check select follows the host model catalog’s provider order',
+    groups[0]?.props?.label === 'Session Only' && groups[1]?.props?.label === 'PKU Corpus',
     JSON.stringify(groups.map((group) => group.props?.label)));
 
-  // With no role routes at all, the directory's first model wins over the
-  // union catalog's first group.
+  // With no role routes at all, the host catalog's first model is the default.
   const unconfigured = await mount({
     pluginState: { status: 'ready', writable: true, revision: 7, value: { enabled: true, roles: {} } },
     providers: [PI_AI_PROVIDER],
@@ -588,8 +611,8 @@ console.log('\n4. default selection and option ordering');
     forms: { 'llm-pi-ai': { snapshot: piSnapshot() } },
   });
   tree = renderOpen(unconfigured);
-  check('no configured routes falls back to the first directory model',
-    checkSelect(tree)?.props?.value === 'pkucorpus\u0000m1',
+  check('no configured routes falls back to the first catalog model',
+    checkSelect(tree)?.props?.value === 'aaa-session-only\u0000x1',
     String(checkSelect(tree)?.props?.value));
 }
 
@@ -654,12 +677,93 @@ console.log('\n4b. a config-declared provider the llm discovery refuses');
     ],
   });
   tree = renderOpen(formless);
-  check('without a provider form the default degrades to the first directory model',
+  check('without a provider form the default degrades to the first catalog model',
     checkSelect(tree)?.props?.value === 'google-vertex\u0000g1',
     String(checkSelect(tree)?.props?.value));
   check('the degraded card still renders without throwing',
     byLabel(tree, 'select', 'dsh-model-manager.checkSelect') !== undefined,
     json(tree).slice(0, 120));
+}
+
+// ---- 4c. the host catalog alone feeds the option lists ---------------------
+console.log('\n4c. dormant directory providers stay out of the model pickers');
+{
+  const DORMANT_BUILTIN = {
+    provider: 'dormant-builtin',
+    displayName: 'Dormant Builtin',
+    settingsNs: 'llm-pi-ai',
+    settingsPath: ['providers', 'dormant-builtin'],
+  };
+  const dormantState = {
+    status: 'ready',
+    writable: true,
+    revision: 7,
+    value: { enabled: true, roles: {} },
+  };
+  const optionValues = (select) => {
+    const values = [];
+    const visit = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (node.type === 'option') values.push({ value: node.props?.value, text: node.children });
+      visit(node.children);
+    };
+    visit(select?.children);
+    return values;
+  };
+  const addSelectOf = (tree) => findNode(tree, (node) => node.type === 'select'
+    && String(node.props?.['aria-label'] ?? '').startsWith('dsh-model-manager.roleMain'));
+  const OUR_MODELS = {
+    pkucorpus: [{ id: 'm1', inputModalities: ['text', 'image'] }],
+    'dormant-builtin': [{ id: 'foreign-model', inputModalities: ['text'] }],
+  };
+  const OUR_CATALOG = [{
+    id: 'pkucorpus',
+    name: 'PKU Corpus',
+    models: [{ id: 'm1', name: 'm1' }],
+  }];
+  const mounted = await mount({
+    pluginState: dormantState,
+    // The directory lists the user's provider AND a dormant installed catalog
+    // provider with its own models — the exact listConfigurableProviders shape
+    // that used to be published as the selectable catalog.
+    providers: [PI_AI_PROVIDER, DORMANT_BUILTIN],
+    models: OUR_MODELS,
+    // The host catalog only lists the user's configured provider.
+    catalogGroups: OUR_CATALOG,
+    forms: { 'llm-pi-ai': { snapshot: piSnapshot() } },
+  });
+  const tree = renderOpen(mounted, 'sectionConfig', 'checkTitle');
+  const roleOptions = optionValues(addSelectOf(tree));
+  check('a role picker offers the catalog model, not the dormant provider’s model',
+    roleOptions.some((option) => option.value === 'pkucorpus\u0000m1')
+      && !roleOptions.some((option) => option.value === 'dormant-builtin\u0000foreign-model'),
+    JSON.stringify(roleOptions.map((option) => option.value)));
+  const checkOptions = optionValues(checkSelect(tree));
+  check('the model check picker also excludes the dormant provider',
+    checkOptions.some((option) => option.value === 'pkucorpus\u0000m1')
+      && !checkOptions.some((option) => option.value === 'dormant-builtin\u0000foreign-model'),
+    JSON.stringify(checkOptions.map((option) => option.value)));
+  check('a catalog model keeps its directory modality hint on the check select',
+    checkOptions.find((option) => option.value === 'pkucorpus\u0000m1')?.text?.join?.('').includes('m1 · text,image') === true,
+    JSON.stringify(checkOptions.find((option) => option.value === 'pkucorpus\u0000m1')?.text));
+
+  // Older hosts: no `remote.models` namespace. The legacy session catalog (when
+  // a session is open) still feeds the pickers, and the directory still cannot
+  // add a model of its own.
+  const legacy = await mount({
+    pluginState: dormantState,
+    legacyCatalog: true,
+    providers: [PI_AI_PROVIDER, DORMANT_BUILTIN],
+    models: OUR_MODELS,
+    catalogGroups: OUR_CATALOG,
+    forms: { 'llm-pi-ai': { snapshot: piSnapshot() } },
+  });
+  const legacyOptions = optionValues(addSelectOf(renderOpen(legacy, 'sectionConfig')));
+  check('the legacy session catalog still fills the pickers on older hosts',
+    legacyOptions.some((option) => option.value === 'pkucorpus\u0000m1')
+      && !legacyOptions.some((option) => option.value === 'dormant-builtin\u0000foreign-model'),
+    JSON.stringify(legacyOptions.map((option) => option.value)));
 }
 
 // ---- 5. detection never writes config --------------------------------------

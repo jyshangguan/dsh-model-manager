@@ -105,6 +105,7 @@ const ctx = {
   },
   remote: {
     $on: (event) => { remoteOns.push(event); return () => {}; },
+    models: { catalog: async () => ({ ok: true, value: { groups: [], failures: [] } }) },
     session: { modelCatalog: async () => ({ ok: true, value: { groups: [], failures: [] } }) },
   },
 };
@@ -133,15 +134,22 @@ console.log('6. remote subscriptions:', JSON.stringify(remoteOns));
 // is what once left every model picker empty.
 const clientSource = readFileSync(SRC, 'utf8');
 const usedNamespaces = new Set(
-  [...clientSource.matchAll(/ctx\.remote\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]),
+  [...clientSource.matchAll(/ctx\.remote\??\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]),
 );
 usedNamespaces.delete('$on');   // a method on the remote service, not a namespace
 const declaredNamespaces = new Set(
   exported.inject.filter((n) => n.startsWith('remote.')).map((n) => n.slice('remote.'.length)),
 );
-const undeclaredNamespaces = [...usedNamespaces].filter((ns) => !declaredNamespaces.has(ns));
+// `remote.models` (DSH 0.2.3+) is acquired optionally inside `apply` instead of
+// being a top-level inject, so hosts without it still mount the client half.
+const optionalNamespaces = new Set(
+  [...clientSource.matchAll(/ctx\.inject\(\[\s*'remote\.([A-Za-z_$][\w$]*)'/g)].map((m) => m[1]),
+);
+const undeclaredNamespaces = [...usedNamespaces]
+  .filter((ns) => !declaredNamespaces.has(ns) && !optionalNamespaces.has(ns));
 console.log(`   remote namespaces used: ${JSON.stringify([...usedNamespaces])}`);
 console.log(`   declared in inject  : ${JSON.stringify([...declaredNamespaces])}`);
+console.log(`   optional in inject  : ${JSON.stringify([...optionalNamespaces])}`);
 
 const usageRegistration = registerCalls.find((r) => r.options?.name === 'conversation.session.header.utilities'
   && r.options?.id === 'model-manager-usage');
@@ -183,6 +191,8 @@ const checks = [
   ['factory id is the package name', captured?.id === '@darkbear9494/dsh-model-manager'],
   ['only react is required', required.every((n) => n === 'react')],
   ['apply exported', typeof exported.apply === 'function'],
+  ['every remote namespace used is declared or optionally injected',
+    undeclaredNamespaces.length === 0, JSON.stringify(undeclaredNamespaces)],
   ['locale registered and en/zh key sets match',
     (localeCalls[0]?.en.length ?? 0) > 0
       && JSON.stringify([...localeCalls[0].en].sort()) === JSON.stringify([...localeCalls[0].zh].sort())
@@ -222,11 +232,15 @@ const checks = [
 ];
 
 // ---- catalog sourcing ------------------------------------------------------
-// Regression: the session-scoped catalog is served through the session
-// namespace and may never settle when no session is open. It must be a bonus
-// source, never a gate — awaiting it first is what once left the pickers empty
-// in the Settings panel.
+// Regression: DSH 0.2.3-alpha.3 moved the model catalog from
+// `remote.session.modelCatalog()` to the session-independent
+// `remote.models.catalog()`. Reading only the removed legacy spelling made the
+// card fall back to the provider directory, whose dormant providers and full
+// installed catalogs are not the user's model library. The modern namespace
+// must be read without ever waiting on (or calling) the legacy one.
 const llmCalls = [];
+const catalogCalls = [];
+let legacyCatalogCalls = 0;
 let unhandled = null;
 process.on('unhandledRejection', (reason) => { unhandled = reason; });
 
@@ -237,7 +251,24 @@ const hangCtx = {
   slots: { inject: (name, cb) => cb(), register: () => () => {} },
   remote: {
     $on: () => () => {},
-    session: { modelCatalog: () => new Promise(() => {}) },   // never settles
+    models: {
+      catalog: async () => {
+        catalogCalls.push('models.catalog');
+        return {
+          ok: true,
+          value: {
+            groups: [{ id: 'pku-corpus', name: 'PKU Corpus Program', models: [{ id: 'qwen3.8-flash', name: 'qwen3.8-flash' }] }],
+            failures: [],
+          },
+        };
+      },
+    },
+    session: {
+      modelCatalog: () => {
+        legacyCatalogCalls += 1;
+        return new Promise(() => {});
+      },
+    },
     llm: {
       listConfigurableProviders: async () => {
         llmCalls.push('listConfigurableProviders');
@@ -254,14 +285,18 @@ exported.apply(hangCtx);
 await new Promise((r) => setTimeout(r, 80));
 
 checks.push(
-  ['a hanging session catalog does not gate the llm directory',
+  ['the modern models catalog is called',
+    catalogCalls.length > 0, JSON.stringify(catalogCalls)],
+  ['the removed legacy session catalog is not called when models exists',
+    legacyCatalogCalls === 0, String(legacyCatalogCalls)],
+  ['the provider directory is still read for its metadata and modality hints',
     llmCalls.includes('listConfigurableProviders')
       && llmCalls.some((c) => c.startsWith('discoverModels:llm-pi-ai:pku-corpus'))],
   ['discoverModels is called with the provider settings namespace',
     llmCalls.includes('discoverModels:llm-pi-ai:pku-corpus')],
   ['the catalog load leaves no unhandled rejection', unhandled === null],
 );
-if (llmCalls.length > 0) console.log(`\n7. llm directory calls under a hanging session catalog: ${JSON.stringify(llmCalls)}`);
+if (llmCalls.length > 0) console.log(`\n7. llm directory calls beside the modern model catalog: ${JSON.stringify(llmCalls)}`);
 
 let passed = 0;
 let failed = 0;
@@ -483,6 +518,19 @@ const noFormCtx = {
   remote: {
     $on: () => () => {},
     session: { modelCatalog: async () => ({ ok: true, value: { groups: [], failures: [] } }) },
+    models: {
+      catalog: async () => ({
+        ok: true,
+        value: {
+          groups: [{
+            id: 'pku-corpus',
+            name: 'PKU',
+            models: [{ id: 'qwen3.8-flash', name: 'qwen3.8-flash' }],
+          }],
+          failures: [],
+        },
+      }),
+    },
     llm: {
       listConfigurableProviders: async () => ({
         ok: true,

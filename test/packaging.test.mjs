@@ -117,8 +117,12 @@ check('the gate admits 0.2.0-rc.2, the runtime both halves were verified against
   admits('0.2.0-rc.2'), DSH_PEER);
 check('the gate admits 0.2.0 itself, so shipping rc.2 does not push the plugin out of range',
   admits('0.2.0'), DSH_PEER);
-check('the gate refuses 0.3.0, a line nothing here has been tested on',
-  !admits('0.3.0'), DSH_PEER);
+check('the gate admits 0.3.0-rc.3, the runtime this release was verified on',
+  admits('0.3.0-rc.3'), DSH_PEER);
+check('the gate admits 0.3.0 itself, the release line the rc verified',
+  admits('0.3.0'), DSH_PEER);
+check('the gate refuses 0.4.0, a line nothing here has been tested on',
+  !admits('0.4.0'), DSH_PEER);
 check('the gate refuses a runtime older than the one it was written against',
   !admits('0.1.6'), DSH_PEER);
 check('the upper bound is not <0.2.0, which semver reads as "every 0.2.0 prerelease"',

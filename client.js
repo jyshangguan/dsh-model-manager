@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
      * test/packaging.test.mjs pins it equal to package.json, so a release that
      * forgets to bump both fails the suite instead of shipping a wrong banner.
      */
-    const VERSION = '0.10.0';
+    const VERSION = '0.10.2';
     /**
      * Registry path of this package. The scoped name is percent-encoded the
      * way npm serves scoped packuments.
@@ -86,9 +86,8 @@ window.__ModuleLoader__.load({
      */
     const CHECK_ROUTE_PATH = '/model-manager/api/check';
     /**
-     * How long to wait for the session-scoped catalog before relying on the
-     * global `remote.llm` directory alone. It is a bonus source (it carries
-     * reasoning efforts), never a gate.
+     * How long to wait for the legacy session-scoped catalog. The modern
+     * session-independent `remote.models.catalog()` is not timeout-gated.
      */
     const SESSION_CATALOG_TIMEOUT_MS = 4000;
 
@@ -655,11 +654,16 @@ window.__ModuleLoader__.load({
       // Shared by every card render; invalidated when adapters change.
       let catalog = { status: 'loading', groups: [], failures: [], error: undefined };
       /**
-       * Groups from the provider directory, retained across the session-catalog
-       * upgrade because they are the only source of each provider's
-       * `settingsNs` / `settingsPath` (the input-modality editor's layout hint).
+       * Provider metadata and modality hints from the provider directory.
+       * Never the option list: the directory includes dormant providers and
+       * ignores the user's narrowed model list. Retained only because the host
+       * catalog does not carry `settingsNs` / `settingsPath` (needed by the
+       * input-modality editor) or per-model `inputModalities` (needed by the
+       * Model check select).
        */
       let directoryGroups = [];
+      /** The DSH 0.2.3+ `remote.models` catalog service, once mounted. */
+      let platformCatalogRemote;
       const listeners = new Set();
       const publish = (next) => {
         catalog = next;
@@ -680,14 +684,18 @@ window.__ModuleLoader__.load({
       let generation = 0;
 
       /**
-       * Session-independent catalog, from the global `remote.llm` directory.
+       * Provider metadata and input-modality hints from the global `remote.llm`
+       * directory.
        *
-       * `remote.session.modelCatalog()` is served through the session namespace,
-       * so it yields nothing when the Settings panel is open with no session —
-       * which is why the pickers used to offer only "(unset)" plus the currently
-       * configured route. This path lists every configurable provider and then
-       * discovers its models, so it works from any page. It carries no reasoning
-       * metadata, so the effort picker simply stays hidden in this mode.
+       * This is NOT the selectable model list. `listConfigurableProviders()`
+       * returns every declared provider — registered or dormant — and
+       * `discoverModels()` answers a catalog-backed provider from its full
+       * installed catalog, ignoring the models the user keeps in the Models
+       * page. Using those groups as options is what filled the role pickers
+       * with models the user does not have. The host model catalog
+       * (`remote.models.catalog()`, or the legacy `remote.session.modelCatalog()`)
+       * is the authoritative option list; this directory exists only for the
+       * layout fields and modality hints that catalog does not carry.
        */
       const loadCatalogFromLlm = async () => {
         const listed = await ctx.remote.llm.listConfigurableProviders();
@@ -733,37 +741,65 @@ window.__ModuleLoader__.load({
         return { groups, failures };
       };
 
-      /**
-       * Load the model catalog.
-       *
-       * Both sources run *concurrently* on purpose. `remote.session.modelCatalog()`
-       * is served through the session namespace: it carries each model's reasoning
-       * efforts, but with no session open it can reject or never settle, so
-       * awaiting it first would gate the whole card — which is exactly how the
-       * pickers ended up empty in the Settings panel. The global `remote.llm`
-       * directory always answers and is therefore the floor; the session catalog
-       * only upgrades the result when it arrives in time.
-       */
       const withTimeout = (promise, ms) => Promise.race([
         promise,
         new Promise((resolve) => { setTimeout(() => resolve(undefined), ms); }),
       ]);
 
-      const fromSessionCatalog = async () => {
-        try {
-          const response = await withTimeout(ctx.remote.session.modelCatalog(), SESSION_CATALOG_TIMEOUT_MS);
-          if (response === undefined) return { timedOut: true };
-          if (response.ok) {
-            const value = response.value ?? {};
-            return {
-              groups: Array.isArray(value.groups) ? value.groups : [],
-              failures: Array.isArray(value.failures) ? value.failures : [],
-            };
-          }
-          return { error: response.error === undefined ? 'refused without a reason' : String(response.error) };
-        } catch (error) {
-          return { error: error?.message ?? String(error) };
+      /** Error text for a Remote failure (object or string). */
+      const remoteFailureText = (error, fallback) => {
+        if (error === undefined || error === null) return fallback;
+        if (typeof error === 'object') {
+          const code = typeof error.code === 'string' && error.code !== '' ? error.code : undefined;
+          const message = typeof error.message === 'string' && error.message !== '' ? error.message : undefined;
+          if (message !== undefined) return code === undefined ? message : `${code}: ${message}`;
         }
+        return String(error);
+      };
+
+      /**
+       * Load the host model catalog. On DSH 0.2.3+ the catalog lives in the
+       * session-independent `remote.models` namespace; before that it was
+       * `remote.session.modelCatalog()`, kept for DSH 0.1.x and 0.2.0–0.2.2.
+       * The modern spelling wins whenever its namespace is mounted.
+       */
+      const fromPlatformCatalog = async () => {
+        const modern = platformCatalogRemote
+          ?? (ctx.remote?.models !== undefined && typeof ctx.remote.models.catalog === 'function'
+            ? ctx.remote.models : undefined);
+        if (modern !== undefined) {
+          try {
+            const response = await modern.catalog();
+            if (response?.ok === true) {
+              const value = response.value ?? {};
+              return {
+                groups: Array.isArray(value.groups) ? value.groups : [],
+                failures: Array.isArray(value.failures) ? value.failures : [],
+              };
+            }
+            return { error: remoteFailureText(response?.error, 'the models catalog refused the request') };
+          } catch (error) {
+            return { error: error?.message ?? String(error) };
+          }
+        }
+        const legacy = ctx.remote?.session;
+        if (legacy !== undefined && typeof legacy.modelCatalog === 'function') {
+          try {
+            const response = await withTimeout(legacy.modelCatalog(), SESSION_CATALOG_TIMEOUT_MS);
+            if (response === undefined) return { timedOut: true };
+            if (response.ok) {
+              const value = response.value ?? {};
+              return {
+                groups: Array.isArray(value.groups) ? value.groups : [],
+                failures: Array.isArray(value.failures) ? value.failures : [],
+              };
+            }
+            return { error: response.error === undefined ? 'refused without a reason' : String(response.error) };
+          } catch (error) {
+            return { error: error?.message ?? String(error) };
+          }
+        }
+        return { error: 'this host exposes no model catalog API' };
       };
 
       const fromLlmDirectory = async () => {
@@ -776,48 +812,50 @@ window.__ModuleLoader__.load({
 
       const loadCatalog = async () => {
         const mine = ++generation;
-        publish({ status: 'loading', groups: [], failures: [], error: undefined });
+        // Keep the previous options while a reload is in flight. A save calls
+        // loadCatalog(); emptying the pickers in between would drop the
+        // selected model and the editor note for a frame on every write.
+        publish({
+          status: 'loading',
+          groups: Array.isArray(catalog.groups) ? catalog.groups : [],
+          failures: Array.isArray(catalog.failures) ? catalog.failures : [],
+          error: undefined,
+        });
 
-        const sessionPromise = fromSessionCatalog();
-        const directoryPromise = fromLlmDirectory();
+        const directoryPromise = fromLlmDirectory().then((directory) => {
+          if (mine !== generation) return;
+          directoryGroups = Array.isArray(directory.groups) ? directory.groups : [];
+          // The directory only adds layouts and modality hints. Repaint when the
+          // authoritative catalog is already showing so the check panel picks
+          // them up, but never let the directory replace the option list.
+          if (catalog.status === 'ready') publish({ ...catalog });
+        });
 
-        // Publish the global directory the moment it lands, so the pickers are
-        // usable even when the session catalog never settles.
-        const directory = await directoryPromise;
+        const platform = await fromPlatformCatalog();
         if (mine !== generation) return;
-        // Kept separately because the session catalog upgrade below replaces
-        // `catalog.groups`, and only the directory groups carry `settingsNs` /
-        // `settingsPath`. The input editor prefers these when both sources exist.
-        directoryGroups = Array.isArray(directory.groups) ? directory.groups : [];
-        const directoryOk = directoryGroups.length > 0;
-        if (directoryOk) {
-          publish({ status: 'ready', groups: directoryGroups, failures: directory.failures ?? [], error: undefined });
-        }
-
-        // Then let the session catalog upgrade the result: it is the only source
-        // that carries each model's reasoning efforts.
-        const session = await sessionPromise;
-        if (mine !== generation) return;
-        const sessionOk = Array.isArray(session.groups) && session.groups.length > 0;
-        if (sessionOk) {
-          publish({ status: 'ready', groups: session.groups, failures: session.failures ?? [], error: undefined });
+        if (platform.timedOut === true) {
+          publish({
+            status: 'error',
+            groups: [],
+            failures: [],
+            error: `the model catalog timed out after ${SESSION_CATALOG_TIMEOUT_MS}ms (no session open?)`,
+          });
           return;
         }
-        if (directoryOk) return;   // already published; the session catalog added nothing
-
-        // Neither source produced models. Report what each one actually did, so
-        // an empty picker says why instead of leaving it to guesswork.
-        const sessionNote = session.timedOut === true
-          ? `timed out after ${SESSION_CATALOG_TIMEOUT_MS}ms (no session open?)`
-          : (session.error ?? 'returned no groups');
-        const directoryNote = directory.error
-          ?? `returned no groups${(directory.failures ?? []).length > 0
-            ? ` (${directory.failures.length} provider failure(s))` : ''}`;
+        if (platform.error !== undefined) {
+          publish({
+            status: 'error',
+            groups: [],
+            failures: [],
+            error: `the model catalog could not be read — ${platform.error}`,
+          });
+          return;
+        }
         publish({
-          status: 'error',
-          groups: [],
-          failures: [...(session.failures ?? []), ...(directory.failures ?? [])],
-          error: `no models from either source — session catalog: ${sessionNote}; llm directory: ${directoryNote}`,
+          status: 'ready',
+          groups: Array.isArray(platform.groups) ? platform.groups : [],
+          failures: Array.isArray(platform.failures) ? platform.failures : [],
+          error: undefined,
         });
       };
 
@@ -825,6 +863,17 @@ window.__ModuleLoader__.load({
       // so every optional collaborator is probed and reported rather than
       // trusted. Mirrors the host half's never-throw discipline.
       void safely('initial catalog load', () => loadCatalog());
+      // `remote.models` did not exist before DSH 0.2.3-alpha.3. Waiting on it in
+      // the top-level `inject` would park this whole client half on older hosts,
+      // so acquire it optionally: reload the moment it mounts, and keep the
+      // legacy `remote.session` spelling working until then.
+      safely('models catalog remote', () => ctx.inject(['remote.models'], (scoped) => {
+        const models = scoped?.remote?.models;
+        if (models !== undefined && typeof models.catalog === 'function') {
+          platformCatalogRemote = models;
+          void loadCatalog();
+        }
+      }));
       safely('adapter updates', () => use(() => ctx.remote.$on('llm/adapters-updated', () => void loadCatalog()), 'model-manager: adapter updates'));
       safely('settings updates', () => use(() => ctx.remote.$on('settings/document-updated', () => void loadCatalog()), 'model-manager: settings updates'));
 
@@ -1087,20 +1136,37 @@ window.__ModuleLoader__.load({
         }];
       };
 
+      /** Input-modality hints for one catalog model, from the provider directory. */
+      const directoryModalities = (provider, model) => {
+        for (const group of directoryGroups) {
+          if (!isObject(group) || group.id !== provider) continue;
+          for (const entry of group.models ?? []) {
+            if (isObject(entry) && entry.id === model && Array.isArray(entry.inputModalities)) {
+              return entry.inputModalities;
+            }
+          }
+        }
+        return undefined;
+      };
+
       /**
-       * Provider groups for the check panel's select: directory-backed groups
-       * first, so the default option and every optgroup come from the source
-       * that carries `settingsNs` / `settingsPath`; session-catalog groups that
-       * carry neither follow. Deduped by id, directory order preserved.
+       * Provider groups for the check panel's select. The option set is exactly
+       * the host model catalog — never the dormant provider directory. The
+       * directory may only enrich an option the catalog already lists with its
+       * input modalities, which the catalog does not carry.
        */
       const checkOptionGroups = () => {
         const out = [];
-        const seen = new Set();
-        for (const group of [...directoryGroups, ...catalogue()]) {
-          if (!isObject(group) || typeof group.id !== 'string' || seen.has(group.id)) continue;
-          const models = (group.models ?? []).filter((entry) => isObject(entry) && typeof entry.id === 'string');
+        for (const group of catalogue()) {
+          if (!isObject(group) || typeof group.id !== 'string') continue;
+          const models = (group.models ?? [])
+            .filter((entry) => isObject(entry) && typeof entry.id === 'string')
+            .map((entry) => {
+              if (Array.isArray(entry.inputModalities)) return entry;
+              const hints = directoryModalities(group.id, entry.id);
+              return hints === undefined ? entry : { ...entry, inputModalities: hints };
+            });
           if (models.length === 0) continue;
-          seen.add(group.id);
           out.push({ id: group.id, name: group.name, models });
         }
         return out;
@@ -1109,13 +1175,12 @@ window.__ModuleLoader__.load({
       /**
        * Default selection for the check panel.
        *
-       * `routes[0]` of whichever catalog source won the load race is not a safe
-       * default: once the session catalog upgrades the store, its first group is
-       * often a provider with no directory entry, and then the input editor has
-       * no `settingsNs` and renders read-only with '—' placeholders on first
-       * paint. The user's own configured routes do resolve, so they win — but
-       * only when the provider resolves to a settings namespace; the directory's
-       * first model follows, and the union catalog is the read-only last resort.
+       * `routes[0]` of the catalog is not a safe default: its first group is
+       * often a provider with no settings layout, and then the input editor
+       * renders read-only with '—' placeholders on first paint. The user's own
+       * configured routes do resolve, so they win — but only when the provider
+       * resolves to a settings namespace; the first catalog model follows and
+       * may be read-only. The dormant provider directory never supplies a model.
        *
        * `roles` is the plugin's own settings value (`{ main: { models: [...] } }`);
        * it is optional so a page that supplied no form still gets a section.
@@ -1130,11 +1195,6 @@ window.__ModuleLoader__.load({
           if (typeof layout.ns === 'string' && layout.ns !== '') {
             return { provider: route.provider, model: route.model };
           }
-        }
-        for (const group of directoryGroups) {
-          if (!isObject(group) || !Array.isArray(group.models)) continue;
-          const entry = group.models.find((candidate) => isObject(candidate) && typeof candidate.id === 'string');
-          if (entry !== undefined) return { provider: group.id, model: entry.id };
         }
         for (const group of catalogue()) {
           const entry = (group.models ?? []).find((candidate) => isObject(candidate) && typeof candidate.id === 'string');
@@ -2361,6 +2421,10 @@ window.__ModuleLoader__.load({
       // pickers. `remote.commands` carries the composer mode chip's latch/off
       // calls; it arrives with the dsh-api-remotes assembly already injected by
       // the manifest, so this adds no new client package dependency.
+      // `remote.models` (DSH 0.2.3+) is deliberately not listed here: older
+      // hosts do not have it, so `apply` acquires it optionally with
+      // `ctx.inject(['remote.models'], …)` and the legacy session catalog
+      // bridges the gap until it mounts.
       inject: ['slots', 'locale', 'remote', 'remote.llm', 'remote.session', 'remote.commands'],
       apply,
     };

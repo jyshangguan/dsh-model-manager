@@ -263,7 +263,12 @@ function makeCtx(options = {}) {
         return (world.catalog.get(parentId) ?? []).slice();
       },
     },
-    subagentModelSelection: { current: () => allowList },
+    subagentModelSelection: options.selectionNewApi === true
+      ? {
+          allowedRoutes: () => (allowList.enabled === true ? allowList.allowedModels : undefined),
+          defaultRoute: () => undefined,
+        }
+      : { current: () => allowList },
     planMode: {
       get: (agent) => world.onPlanMode ? world.onPlanMode(agent) : { active: agent.__plan === true },
     },
@@ -1040,6 +1045,15 @@ section('F. tools: report / routes / usage / allow-list');
   const routesAbsent = await hAbsent.tool().execute({ action: 'routes' });
   check('F26f a genuinely absent service is still "unavailable"', routesAbsent.includes('Allow-list: unavailable (no subagent model-selection settings service in this composition).'), routesAbsent.split('\n').find((line) => line.startsWith('Allow-list:')), 'unavailable note');
   check('F26g and the two paths stay distinguishable', !routesAbsent.includes('refused to report') && !routesThrow.includes('unavailable'), [thrownLine, routesAbsent.split('\n').find((line) => line.startsWith('Allow-list:'))], 'refused != unavailable');
+
+  const hNew = makeCtx({ selectionNewApi: true });
+  apply(hNew.ctx, cfg({ mode: 'managed', roles: { execution: { models: [M('EXEC')] } } }));
+  const routesNew = await hNew.tool().execute({ action: 'routes' });
+  check('F26h the DSH 0.3 allowedRoutes() API reads the same allow-list', routesNew.includes('Allow-list: enabled, 1 route(s) currently dispatchable'), routesNew.split('\n').find((line) => line.startsWith('Allow-list:')), 'enabled note');
+  const hNewOff = makeCtx({ selectionNewApi: true, allowList: { enabled: false, allowedModels: [] } });
+  apply(hNewOff.ctx, cfg({ mode: 'managed', roles: { execution: { models: [M('EXEC')] } } }));
+  const routesNewOff = await hNewOff.tool().execute({ action: 'routes' });
+  check('F26i allowedRoutes() undefined maps to the DISABLED note', routesNewOff.includes('model selection is DISABLED'), routesNewOff.split('\n').find((line) => line.startsWith('Allow-list:')), 'disabled note');
 
   // -- end-to-end contract: the emitted snippet IS the working allow-list -------
   const rtWorld = makeWorld({ allowList: { enabled: true, allowedModels: [M('UNRELATED')] } });

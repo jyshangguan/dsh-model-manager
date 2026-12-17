@@ -147,3 +147,19 @@ console.log('\n--- empty allow-list path ---');
 services.subagentModelSelection = undefined;
 const ctx3 = Object.create(ctx);
 console.log('      routes with no selection service:', (await tool.execute({ action: 'routes' })).split('\n').find((l) => l.startsWith('Allow-list')));
+
+console.log('\n--- DSH 0.3 allowedRoutes() API ---');
+services.subagentModelSelection = {
+  allowedRoutes: () => [{ provider: 'pku-corpus', model: 'qwen3.8-max-0902' }],
+  defaultRoute: () => undefined,
+};
+let line = (await tool.execute({ action: 'routes' })).split('\n').find((l) => l.startsWith('Allow-list'));
+console.log(`${line?.includes('enabled, 1 route(s)') ? 'PASS' : 'FAIL'}  allowedRoutes() reads the live allow-list: ${line ?? '(none)'}`);
+if (!line?.includes('enabled, 1 route(s)')) process.exitCode = 1;
+services.subagentModelSelection = {
+  allowedRoutes: () => undefined,
+  defaultRoute: () => undefined,
+};
+line = (await tool.execute({ action: 'routes' })).split('\n').find((l) => l.startsWith('Allow-list'));
+console.log(`${line?.includes('DISABLED') ? 'PASS' : 'FAIL'}  allowedRoutes() undefined reports model selection DISABLED: ${line ?? '(none)'}`);
+if (!line?.includes('DISABLED')) process.exitCode = 1;

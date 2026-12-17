@@ -86,6 +86,12 @@ const modelAgent = (id, opts = {}) => {
     selections: [],
     current: undefined,
     requestRoute: undefined,
+    status: 'idle',
+    followups: [],
+    followup(message) {
+      agent.followups.push(message);
+      agent.status = 'running';
+    },
   };
   agent.model = {
     current: () => agent.current ?? { ...agent.options },
@@ -136,14 +142,14 @@ function harness(raw, { agent, childFacts } = {}) {
     logs,
     // The loop claims a step's input first, then reads the model; the claim
     // notifications are emitted outside the append that published the splice.
-    claim: (subject, message) => handlers.get('agent/inbox/claimed')?.({ agent: subject, message, turn: 1 }),
-    request: (subject, resolved) => handlers.get('agent/request')?.({ agent: subject, turn: 1, step: 1 }, async () => resolved),
+    claim: (subject, message) => handlers.get('agent/inbox/claimed')?.({ agent: subject, message, turn: subject.__turn ?? 1 }),
+    request: (subject, resolved) => handlers.get('agent/request')?.({ agent: subject, turn: subject.__turn ?? 1, step: 1 }, async () => resolved),
     preStep: (subject, messages = [], decision) => handlers.get('agent/pre-step')?.(
-      { agent: subject, messages, turn: 1, step: 1 },
+      { agent: subject, messages, turn: subject.__turn ?? 1, step: 1 },
       async () => decision ?? { kind: 'enter', messages },
     ),
     requestError: (subject, failure) => handlers.get('agent/request-error')?.(
-      { agent: subject, turn: 1, step: 1, failure, signal: undefined },
+      { agent: subject, turn: subject.__turn ?? 1, step: 1, failure, signal: undefined },
       async () => undefined,
     ),
   };
@@ -330,6 +336,151 @@ console.log('--- F. 0.1.x harnesses keep request-time routing ---');
   await h.preStep(agent, []);
   check('F2  pre-step does not select on a harness without a selection surface',
     agent.selections === undefined);
+}
+
+// ===========================================================================
+console.log('--- G. a failover continues the task on the next model ---');
+// ===========================================================================
+{
+  const agent = modelAgent('g1');
+  const h = harness(config(), { agent });
+  agent.__plan = true;
+  h.claim(agent, userText('design this'));
+  agent.requestRoute = { ...PLAN };
+  await h.request(agent, { ...PLAN });
+  const action = await h.requestError(agent, { code: 'TIMEOUT', message: 'pi-ai stream idle timeout after 300000ms' });
+  eq('G1  the fixed step still ends (its route was prepared before the failure)', action, undefined);
+  eq('G2  the next planning model is selected', agent.selections.at(-1), PLAN2);
+
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('G3  once the failed turn is idle the manager sends one automatic continuation',
+    agent.followups.length, 1);
+  const message = agent.followups[0];
+  check('G4  the continuation is an identified user-role notice from the manager',
+    message?.role === 'user' && typeof message.id === 'string'
+      && message.source?.kind === 'model-manager-failover'
+      && message.source?.form === 'notice' && typeof message.source?.summary === 'string',
+    message);
+  const text = message?.content?.[0]?.text ?? '';
+  check('G5  the text names the failed and the selected model, and the failure code',
+    text.includes('planning-tier') && text.includes('planning-tier-2') && text.includes('TIMEOUT'), text);
+  check('G6  the notice asks the model to continue rather than to ask the user',
+    /continue/i.test(text) && /Do not ask the user/i.test(text), text);
+
+  // The continuation is a fresh claim. Role routing runs again and must keep
+  // the failover target — the cursor, not a reset to the chain's first model.
+  h.claim(agent, message);
+  eq('G7  claiming the continuation keeps the failed-over route', agent.current, PLAN2);
+}
+
+{
+  const agent = modelAgent('g2');
+  const h = harness(config(), { agent });
+  agent.__plan = true;
+  h.claim(agent, userText('design this'));
+  agent.requestRoute = { ...PLAN };
+  await h.request(agent, { ...PLAN });
+  await h.requestError(agent, { code: 'INVALID_REQUEST', message: 'bad request' });
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('G8  a request-content error does not arm an automatic continuation', agent.followups.length, 0);
+}
+
+{
+  const PLAN3 = { provider: PK, model: 'planning-tier-3' };
+  const PLAN4 = { provider: PK, model: 'planning-tier-4' };
+  const PLAN5 = { provider: PK, model: 'planning-tier-5' };
+  const PLAN6 = { provider: PK, model: 'planning-tier-6' };
+  const agent = modelAgent('g3');
+  const h = harness(config({}, { planning: { models: [PLAN, PLAN2, PLAN3, PLAN4, PLAN5, PLAN6] } }), { agent });
+  agent.__plan = true;
+  h.claim(agent, userText('design this'));
+  agent.requestRoute = { ...PLAN };
+  await h.request(agent, { ...PLAN });
+  await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+
+  for (let i = 0; i < 4; i++) {
+    agent.status = 'idle';
+    h.handlers.get('agent/status')({ agent, status: 'idle' });
+    await Promise.resolve();
+    if (i < 3) {
+      // Each automatic continuation is a fresh turn: the per-step switch
+      // budget must start over, exactly as the real loop's turn number does.
+      agent.__turn = (agent.__turn ?? 1) + 1;
+      h.claim(agent, agent.followups[i]);
+      agent.requestRoute = { ...agent.current };
+      await h.request(agent, agent.current);
+      await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+    }
+  }
+  eq('G9  the automatic continuation is capped (3 switches, as in one step)', agent.followups.length, 3);
+  eq('G10 the cursor still advanced to the next model', agent.current, PLAN5);
+  check('G11 the cap is logged',
+    h.logs.some(([level, line]) => level === 'warn' && line.includes('automatic continuation limit reached')),
+    h.logs.map(([, line]) => line).join(' | '));
+
+  // A successful response ends the episode and restores the budget.
+  h.handlers.get('session/event')({ id: agent.id }, { type: 'assistant/message' });
+  agent.__turn = (agent.__turn ?? 1) + 1;
+  agent.requestRoute = { ...agent.current };
+  await h.request(agent, agent.current);
+  await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('G12 a success resets the automatic-continuation budget', agent.followups.length, 4);
+  eq('G13 the reset continuation goes to the following model', agent.current, PLAN6);
+}
+
+{
+  // A manual selection made after the failure wins over the armed continuation.
+  const agent = modelAgent('g4');
+  const h = harness(config(), { agent });
+  agent.__plan = true;
+  h.claim(agent, userText('design this'));
+  agent.requestRoute = { ...PLAN };
+  await h.request(agent, { ...PLAN });
+  await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+  agent.current = { provider: 'somebody', model: 'hand-picked' };
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('G14 a later manual selection suppresses the armed continuation', agent.followups.length, 0);
+}
+
+{
+  // The subagent first-step race: the step ran on the inherited main route
+  // because the planning role's selection only landed after the step was
+  // prepared. A failure of that inherited route must still continue on the
+  // role's own route (and must not advance the role's cursor past it).
+  const agent = modelAgent('g5');
+  const h = harness(config(), { agent });
+  agent.__plan = true;
+  h.claim(agent, userText('design this'));
+  eq('G15 the planning role is selected before the step', agent.current, PLAN);
+  agent.requestRoute = { ...MAIN };
+  await h.request(agent, { ...MAIN });
+  await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('G16 a failure of the inherited route still arms a continuation', agent.followups.length, 1);
+  eq('G17 the continuation uses the role route already selected for the next step',
+    agent.current, PLAN);
+  check('G18 the continuation names the inherited route as the failure and the role route as the target',
+    agent.followups[0]?.content?.[0]?.text?.includes('pkucorpus/main-tier') === true
+      && agent.followups[0].content[0].text.includes('pkucorpus/planning-tier') === true,
+    agent.followups[0]?.content?.[0]?.text);
+
+  agent.__turn = 2;
+  h.claim(agent, agent.followups[0]);
+  agent.requestRoute = { ...PLAN };
+  await h.request(agent, { ...PLAN });
+  await h.requestError(agent, { code: 'TIMEOUT', message: 't' });
+  eq('G19 a later failure on the role route advances the chain normally', agent.current, PLAN2);
 }
 
 console.log(`\nTALLY: ${passed} passed, ${failed} failed`);
