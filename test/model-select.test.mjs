@@ -325,6 +325,44 @@ console.log('--- E. failover selects the next route instead of retrying ---');
     h.logs.map(([, m]) => m).join(' | '));
 }
 
+{
+  // The live failure mode: main.models contained gpt twice. Anchoring by
+  // provider/model alone found the first copy on every failure, so the cursor
+  // bounced between the two copies instead of reaching the next model.
+  const NEXT = { provider: PK, model: 'after-duplicate' };
+  const LAST = { provider: PK, model: 'last-resort' };
+  const agent = modelAgent('e2');
+  const h = harness(config({}, { main: { models: [MAIN, { ...MAIN }, NEXT, LAST] } }), { agent });
+  h.claim(agent, userText('continue the work'));
+  eq('E4  a duplicated first route is treated as one failover slot', agent.current, MAIN);
+
+  agent.requestRoute = { ...MAIN };
+  await h.request(agent, { ...MAIN });
+  await h.requestError(agent, { code: 'RATE_LIMIT', message: 'quota exhausted' });
+  eq('E5  its first failure skips the duplicate and selects the next distinct model',
+    agent.current, NEXT);
+  eq('E6  no duplicate selection was recorded', agent.selections, [MAIN, NEXT]);
+
+  agent.status = 'idle';
+  h.handlers.get('agent/status')({ agent, status: 'idle' });
+  await Promise.resolve();
+  eq('E7  the manager still arms one automatic continuation', agent.followups.length, 1);
+  check('E8  the continuation names distinct failed and selected models',
+    agent.followups[0]?.content?.[0]?.text?.includes('pkucorpus/main-tier') === true
+      && agent.followups[0].content[0].text.includes('pkucorpus/after-duplicate') === true
+      && !agent.followups[0].source.summary.includes('main-tier → pkucorpus/main-tier '),
+    agent.followups[0]?.source?.summary);
+
+  agent.__turn = 2;
+  h.claim(agent, agent.followups[0]);
+  eq('E9  claiming the continuation keeps the next distinct route', agent.current, NEXT);
+  agent.requestRoute = { ...NEXT };
+  await h.request(agent, { ...NEXT });
+  await h.requestError(agent, { code: 'RATE_LIMIT', message: 'quota exhausted' });
+  eq('E10 a second failure advances again instead of returning to the duplicate',
+    agent.current, LAST);
+}
+
 // ===========================================================================
 console.log('--- F. 0.1.x harnesses keep request-time routing ---');
 // ===========================================================================

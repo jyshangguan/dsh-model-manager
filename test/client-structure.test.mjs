@@ -465,6 +465,188 @@ for (const [label, ok, detail] of layoutChecks) {
   ok ? passed++ : failed++;
 }
 
+// ---- 8b. a role never offers the same model twice --------------------------
+// The add affordance already excluded used models, but each row's model select
+// offered the whole catalog, so editing a row to a model another row already
+// used created a duplicate the host then silently dropped. These checks pin the
+// picker exclusion, the fail-closed onChange guards, and that a row's own current
+// value stays selectable even for a duplicate or a not-in-catalog route.
+console.log('\n8b. duplicate-model guard in the role editor');
+const dupChecks = [];
+const dupRegistrations = [];
+const dupCtx = {
+  effect: (fn) => { fn(); return () => {}; },
+  inject: (deps, cb) => {
+    const scoped = Object.create(dupCtx);
+    for (const dep of deps) scoped[dep] = dep === 'sessions' ? undefined : services[dep];
+    cb(scoped);
+  },
+  locale: { register: () => () => {}, bind: (ns) => (key) => `${ns}.${key}` },
+  slots: {
+    inject: (name, cb) => (name === 'settings.section' ? cb() : () => {}),
+    register: (options, Component) => { dupRegistrations.push({ options, Component }); return () => {}; },
+  },
+  remote: {
+    $on: () => () => {},
+    session: {
+      modelCatalog: async () => ({
+        ok: true,
+        value: {
+          groups: [{
+            id: 'pku-corpus', name: 'PKU',
+            models: [
+              { id: 'qwen3.8-max-0902', name: 'Qwen Max', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+              { id: 'qwen3.8-flash', name: 'Qwen Flash' },
+              { id: 'qwen3.8-omni', name: 'Qwen Omni' },
+            ],
+          }],
+          failures: [],
+        },
+      }),
+    },
+  },
+};
+exported.apply(dupCtx);
+// The catalog loads asynchronously; let it resolve so the effort controls and
+// the catalog-fed options exist in the rendered tree (same wait section 10 uses).
+await new Promise((r) => setTimeout(r, 30));
+const dupCard = dupRegistrations.find((r) => r.options?.id === 'model-manager')?.Component;
+const K = (provider, model) => `${provider}\u0000${model}`;
+const PKC = 'pku-corpus';
+const MAX = K(PKC, 'qwen3.8-max-0902');
+const FLASH = K(PKC, 'qwen3.8-flash');
+const OMNI = K(PKC, 'qwen3.8-omni');
+
+const renderDup = (roles) => {
+  const writes = [];
+  const state = { status: 'ready', revision: 1, writable: true, value: { enabled: true, strategy: { mode: 'hybrid' }, roles } };
+  const previous = reactStub.useState;
+  reactStub.useState = (initial) => (typeof initial === 'object' && initial !== null && 'config' in initial)
+    ? [{ config: true, usage: true, check: true }, () => {}]
+    : [initial, () => {}];
+  let tree;
+  try {
+    tree = dupCard({ form: { state, mutate: async (ops) => { writes.push(ops); return true; } } });
+  } finally {
+    reactStub.useState = previous;
+  }
+  return { tree, writes };
+};
+const nodesOf = (tree) => {
+  const out = [];
+  (function walk(node) {
+    if (node === null || node === undefined || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.type !== undefined) out.push(node);
+    walk(node.children);
+  })(tree);
+  return out;
+};
+const optionValues = (select) => {
+  const out = [];
+  (function walk(list) {
+    for (const item of list ?? []) {
+      if (Array.isArray(item)) { walk(item); continue; }
+      if (item === null || typeof item !== 'object') continue;
+      if (item.type === 'option') out.push(item.props?.value);
+      walk(item.children);
+    }
+  })(select?.children);
+  return out;
+};
+const mainSelects = (tree) => nodesOf(tree)
+  .filter((n) => n.type === 'select' && /roleMain \d$/.test(String(n.props?.['aria-label'] ?? '')));
+const addSelectOf = (tree) => nodesOf(tree)
+  .find((n) => n.type === 'select' && String(n.props?.['aria-label'] ?? '').includes('addModel'));
+const effortSelects = (tree) => nodesOf(tree)
+  .filter((n) => n.type === 'select' && /roleMain \d — /.test(String(n.props?.['aria-label'] ?? '')));
+
+{
+  const { tree, writes } = renderDup({
+    main: { models: [{ provider: PKC, model: 'qwen3.8-max-0902' }, { provider: PKC, model: 'qwen3.8-flash' }] },
+    planning: { models: [] }, execution: { models: [] }, vision: { models: [] },
+  });
+  const selects = mainSelects(tree);
+  dupChecks.push(['two model rows render', selects.length === 2, `found ${selects.length}`]);
+  const first = optionValues(selects[0]);
+  const second = optionValues(selects[1]);
+  dupChecks.push(['row 1 keeps its own model but not the model row 2 uses',
+    first.includes(MAX) && !first.includes(FLASH), JSON.stringify(first)]);
+  dupChecks.push(['row 2 keeps its own model but not the model row 1 uses',
+    second.includes(FLASH) && !second.includes(MAX), JSON.stringify(second)]);
+  dupChecks.push(['a free catalog model stays offered on every row',
+    first.includes(OMNI) && second.includes(OMNI), JSON.stringify([first, second])]);
+  const add = optionValues(addSelectOf(tree));
+  dupChecks.push(['the add affordance offers neither used model',
+    !add.includes(MAX) && !add.includes(FLASH) && add.includes(OMNI), JSON.stringify(add)]);
+
+  // Fail-closed guards: a duplicate pick writes nothing.
+  const before = writes.length;
+  const refused = selects[0].props.onChange({ target: { value: FLASH } });
+  dupChecks.push(['editing a row to another row\'s model is refused',
+    refused === undefined && writes.length === before, `writes ${writes.length}`]);
+  const refusedAdd = addSelectOf(tree).props.onChange({ target: { value: MAX } });
+  dupChecks.push(['adding a model the role already uses is refused',
+    refusedAdd === undefined && writes.length === before, `writes ${writes.length}`]);
+
+  // A non-duplicate pick still writes the whole list atomically.
+  await selects[0].props.onChange({ target: { value: OMNI } });
+  dupChecks.push(['a free model pick still saves',
+    writes.length === before + 1
+      && JSON.stringify(writes[writes.length - 1]) === JSON.stringify([{ op: 'set', path: ['roles', 'main', 'models'],
+        value: [{ provider: PKC, model: 'qwen3.8-omni' }, { provider: PKC, model: 'qwen3.8-flash' }] }]),
+    JSON.stringify(writes[writes.length - 1])]);
+}
+
+{
+  // A duplicate already present in stored config (older card or YAML) must not
+  // make either row silently show a different value: each keeps its own key.
+  const { tree } = renderDup({
+    main: { models: [{ provider: PKC, model: 'qwen3.8-max-0902' }, { provider: PKC, model: 'qwen3.8-max-0902' }] },
+    planning: { models: [] }, execution: { models: [] }, vision: { models: [] },
+  });
+  const selects = mainSelects(tree);
+  dupChecks.push(['a pre-existing duplicate keeps both rows showing their own model',
+    selects.length === 2 && optionValues(selects[0]).includes(MAX) && optionValues(selects[1]).includes(MAX),
+    JSON.stringify(selects.map(optionValues))]);
+}
+
+{
+  // A route the catalog no longer advertises stays selectable.
+  const { tree } = renderDup({
+    main: { models: [{ provider: PKC, model: 'ghost-model' }] },
+    planning: { models: [] }, execution: { models: [] }, vision: { models: [] },
+  });
+  const selects = mainSelects(tree);
+  dupChecks.push(['a not-in-catalog route keeps its own value selectable',
+    selects.length === 1 && optionValues(selects[0]).includes(K(PKC, 'ghost-model')),
+    JSON.stringify(selects.map(optionValues))]);
+}
+
+{
+  // Effort variants of one model are distinct failover candidates, but collapsing
+  // one onto another row's exact provider/model/effort must not persist a duplicate.
+  const { tree, writes } = renderDup({
+    main: { models: [{ provider: PKC, model: 'qwen3.8-max-0902' }, { provider: PKC, model: 'qwen3.8-max-0902', reasoningEffort: 'high' }] },
+    planning: { models: [] }, execution: { models: [] }, vision: { models: [] },
+  });
+  const efforts = effortSelects(tree);
+  dupChecks.push(['effort variants render an effort control per row', efforts.length === 2, `found ${efforts.length}`]);
+  const before = writes.length;
+  const collapseRow1 = efforts[0].props.onChange({ target: { value: 'high' } });
+  const collapseRow2 = efforts[1].props.onChange({ target: { value: '' } });
+  dupChecks.push(['collapsing either effort onto the other row\'s exact selection is refused',
+    collapseRow1 === undefined && collapseRow2 === undefined && writes.length === before, `writes ${writes.length}`]);
+  await efforts[1].props.onChange({ target: { value: 'high' } });
+  dupChecks.push(['keeping a distinct effort still saves', writes.length === before + 1, `writes ${writes.length}`]);
+}
+
+for (const [label, ok, detail] of dupChecks) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`);
+  if (!ok && detail !== undefined) console.log(`        ${detail}`);
+  ok ? passed++ : failed++;
+}
+
 // ---- 9. theme tokens are real ----------------------------------------------
 // `Theme.listTokens` (Client inspect provider) is the authoritative set; the
 // list below was read from it against the running page. Inventing a token does

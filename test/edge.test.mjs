@@ -544,6 +544,13 @@ section('B. readConfig normalization and hostile configs');
   eq('B  the Config schema accepts and defaults the top-level pick', schemaPick.pick, 'round-robin');
   eq('B  a valid config produces no warnings', readConfig({ pick: 'first', roles: { main: { models: [M('m')], note: 'n' } }, strategy: { mode: 'managed', historyLimit: 5, visionKeywords: ['a'], planningKeywords: ['b'] } }).warnings, []);
   eq('B  a schema-validated config produces no warnings', readConfig(new plugin.Config({ roles: { vision: { models: [M('v')] } }, strategy: { mode: 'managed' } })).warnings, []);
+  const dedup = readConfig({ roles: { main: { models: [M('dup'), M('dup'), M('next'), M('dup', { reasoningEffort: 'high' })] } } });
+  eq('B  exact duplicate routes are removed from a failover chain', dedup.roles.main.models,
+    [M('dup'), M('next'), M('dup', { reasoningEffort: 'high' })]);
+  check('B  a dropped duplicate route produces an actionable warning',
+    dedup.warnings.length === 1 && dedup.warnings[0].includes('duplicate route')
+      && dedup.warnings[0].includes('roles.main.models'),
+    dedup.warnings, ['duplicate route pku-corpus/dup in roles.main.models ignored']);
   const hWarn = makeCtx();
   apply(hWarn.ctx, { bogus: 1, roles: {}, strategy: {} });
   check('B  apply surfaces config warnings through the logger', hWarn.state.logs.some((entry) => entry[0] === 'warn' && String(entry[2]).includes('unknown config key "bogus"')), hWarn.state.logs, 'warn log naming "bogus"');

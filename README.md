@@ -2,7 +2,7 @@
 
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
-actually used. Version **0.10.3**.
+actually used. Version **0.10.5**.
 
 ## Highlights
 
@@ -32,7 +32,7 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-GitHub `main` is **0.10.3**; the npm `@latest` release follows on publish (until then it
+GitHub `main` is **0.10.5**; the npm `@latest` release follows on publish (until then it
 serves 0.10.0), so the GitHub form and a working copy give you the current code — no build
 step, and the registry tarball is the same tree that `main` holds. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
@@ -90,9 +90,13 @@ or edit the same values live on the Settings card (设置 → 模型管理器):
 
 ## How routing works
 
-Each role holds an ordered list of routes `{ provider, model, reasoningEffort? }`. A role with no
-models resolves to no route and its requests pass through unchanged — except `vision`, which
-falls back to `execution`. A subagent never uses `main`.
+Each role holds an ordered list of routes `{ provider, model, reasoningEffort? }`. Exact duplicate
+routes are ignored when the config is read (with a warning), so a repeated entry cannot turn a
+failover into a request for the same model again; different `reasoningEffort` values remain
+distinct candidates. The settings card enforces the same rule at the source: a role's model
+pickers never offer a model another row already uses, so the same model cannot be selected twice
+in one role. A role with no models resolves to no route and its requests pass through
+unchanged — except `vision`, which falls back to `execution`. A subagent never uses `main`.
 
 | Role | What it is for | When it applies | Bundled default |
 | --- | --- | --- | --- |
@@ -507,8 +511,11 @@ Every control writes on `change` (no Save button); the host re-reads config on
 `loader/volatile-update`, so the next request uses the new value without a restart. Writes are
 revision-fenced through the row's settings namespace, so a stale write cannot race the host.
 Model rows are catalog-fed `<select>`s; a route the catalog stopped advertising stays selectable,
-marked `(not in catalog)`, rather than being silently swapped. The effort picker appears only when
-the selected model advertises reasoning efforts. When the card cannot show values (no form,
+marked `(not in catalog)`, rather than being silently swapped. A role holds each model once: every
+row's picker (and the add affordance) excludes the models the role's other rows already use, so the
+same model cannot be selected twice in one role, while a row's own current value always stays
+selectable. The effort picker appears only when the selected model advertises reasoning efforts.
+When the card cannot show values (no form,
 unavailable namespace, read-only deployment, catalog loading/empty/failed) it renders a notice
 instead of blanking the slot.
 
@@ -739,7 +746,7 @@ logged at boot).
 npm test
 ```
 
-Runs the suites in child processes and aggregates the result — **2421 assertions** across
+Runs the suites in child processes and aggregates the result — **2452 assertions** across
 **23 suites**. Each suite also runs alone: `node test/<name>.test.mjs`. They are plain Node
 scripts — no framework, no dependency beyond Node, no network, nothing written outside the repo.
 Two optionally pin expectations against the **real** harness internals (`dsh-subagent`'s
@@ -749,21 +756,21 @@ when neither resolves.
 
 | Suite | Assertions | What it pins |
 | --- | --- | --- |
-| `packaging` | 37 | Scoped-name agreement across all halves, publishability, the semver runtime gate, tarball completeness, and the shared release plumbing (client `VERSION`, packument path, patch defaults). |
-| `routing` | 10 | The four roles route as documented; prefix beats keywords; explicit child route respected; tool and both prompt sections register; malformed configs survive. |
+| `packaging` | 39 | Scoped-name agreement across all halves, publishability, the semver runtime gate, tarball completeness, and the shared release plumbing (client `VERSION`, packument path, patch defaults). |
+| `routing` | 12 | The four roles route as documented; prefix beats keywords; explicit child route respected; tool and both prompt sections register; malformed configs survive. |
 | `delegation` | 46 | Policy normalization, section registration/order, every rendering gate, tier awareness, and the omit-`provider` rule. |
 | `update` | 58 | Version parsing/comparison, config normalization, the check end-to-end with mocked fetch, status lines, log levels, scheduling, and volatile re-arm. |
-| `edge` | 557 | Hostile configs, keyword anchoring, the prefix rule, `[]`-disables vs absent-defaults, the pick migration, rotation/ownership rules, volatile reload, every reason string, report/usage/routes output, allow-list YAML round-trip. |
-| `failover` | 30 | The chain and every guard (terminal codes, downstream passthrough, per-step cap, round-robin wrap, single-model/disabled roles) and per-(session, role) cursor isolation. |
-| `client-structure` | 69 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly four surfaces (settings card, usage, update chip, composer mode chip), drives the settings form, renders usage, and pins the mode chip's exit behaviour, guards, failures, locale, and tokens. |
+| `edge` | 561 | Hostile configs, keyword anchoring, the prefix rule, `[]`-disables vs absent-defaults, the pick migration, rotation/ownership rules, volatile reload, every reason string, report/usage/routes output, allow-list YAML round-trip, and duplicate-route dedupe. |
+| `failover` | 39 | The chain and every guard (terminal codes, downstream passthrough, per-step cap, round-robin wrap, single-model/disabled roles), per-(session, role) cursor isolation, and duplicate entries that cannot trap the chain. |
+| `client-structure` | 86 | The client loads via `window.__ModuleLoader__`, requires only `react`, registers locale + exactly four surfaces (settings card, usage, update chip, composer mode chip), drives the settings form, renders usage, pins the mode chip's exit behaviour, guards, failures, locale, and tokens, and pins the role editor's duplicate-model guard. |
 | `client-diagnostic` | 17 | Every branch of `model_manager` action `client`, including a bundle the Host will not serve and one serving the wrong id. |
-| `usage-projection` | 57 | The five projections under their own keys (usage, selection, planning skill, directives, quick/hard mode), the per-session usage fold (bucket sums, unsafe-count refusal, stream recovery, per-route attribution, immutability, schema rejection), and the mode fold. |
+| `usage-projection` | 59 | The five projections under their own keys (usage, selection, planning skill, directives, quick/hard mode), the per-session usage fold (bucket sums, unsafe-count refusal, stream recovery, per-route attribution, immutability, schema rejection), and the mode fold. |
 | `directive-parser` | 52 | Chinese/English role-first/mention-first parsing, all aliases, keep/clear gestures, exclusions, patch folding, provider-qualified splitting, and catalog resolution cases. |
 | `message-directives` | 44 | Real-engine pins: selection before the first 0.2 request, composer precedence, durable replay/override/clear, parent/child inheritance, no rotation consumption, pinned/unpinned failover, 0.1 fallback, diagnostics. |
 | `explicit-selection` | 25 | Composer selections no longer veto `main` under hybrid/managed; rotation not secretly consumed; the top-level report table and reason-column padding. |
 | `planning-skills` | 100 | The skill → planning escalation: the event fold over all three records, config normalization, the projection, the live pre-step signal, the durable signal, plan-mode precedence, and both diagnostic surfaces. |
 | `autoplan-skill` | 46 | The frontmatter parser, the shipped definition satisfying the runtime contract and carrying its load-bearing instructions, registration and every degradation, and the invariant that `/autoplan` is not a planning skill. |
-| `model-select` | 45 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, its automatic continuation (sent on idle, capped, reset on success, skipped after a manual pick, and continuing from a failed inherited first-step route), and the 0.1.x rewrite fallback. |
+| `model-select` | 52 | DSH 0.2's selection contract: claim-boundary selection per trigger, observe-only request identity, pre-step correction, failover selecting the next model, its automatic continuation (sent on idle, capped, reset on success, skipped after a manual pick, and continuing from a failed inherited first-step route), duplicate first routes treated as one failover slot, and the 0.1.x rewrite fallback. |
 | `subagent-catalog` | 19 | DSH 0.2.x subagent surface: `subagentCatalog` projection, header lineage, runInfo parent, and the 0.1.x fallbacks. |
 | `readimage` | 178 | The gesture helper and name normalizer, command registration/re-arm, handler forwarding and every refusal, the turn-keyed override lifecycle, composer hand-back and newer-pick rules, precedence, and the 0.1.x path. |
 | `mode-command` | 103 | The sticky modes: the `off` grammar, the handler's latch/exit/forward, sticky routing at both seams, the restore-at-exit lifecycle, precedence over plan mode/skills/pins and under `/readimage`, durability (events, re-latch, queued flush), report/routes/cheat-sheet surfaces, the 0.1.x path, and disposal. |
@@ -771,7 +778,7 @@ when neither resolves.
 | `hardtask` | 251 | The hard mode on planning: text-only contract, every refusal, the mode lifecycle, both-gesture precedence both ways, the model-choice-not-plan-mode invariant, chaining, first-wins name collisions, inert-when-empty, hand-back, and diagnostics. |
 | `pin-command` | 102 | Pin × mode-command composition on the real engine: pinned vision/execution serving mode turns, pins surviving modes and restart, failover suppression, clear gestures, the 0.1.x path, and the composer policy end-to-end. |
 | `check` | 240 | Model check: modalities, live ping, HTTP route, tool action. |
-| `client-check` | 86 | Client model check section: fetch contract and input-modality write ops. |
+| `client-check` | 90 | Client model check section: fetch contract and input-modality write ops. |
 
 The `readimage` count (178) is without a DSH install; with one, two extra grammar pins bring it to
 180 (the totals above include them).
@@ -827,3 +834,4 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.10.1** — DSH 0.3 compatibility: `readAllowList` now speaks the 0.3 `subagentModelSelection` API (`allowedRoutes()` — `undefined` means the setting is disabled, a throw is a configuration fault) with the 0.2 `current()` path kept as a fallback, and the supported-DSH peer range widens to `<0.4.0`. The settings card now reads the 0.2.3+ host catalog (`remote.models.catalog()`) instead of the removed `remote.session.modelCatalog()`, so its pickers offer only the user's model library — not every dormant pi-ai provider and its full installed catalog. 0.3.0-rc.3 was verified live before the widening: role routing, the `model_manager` tool, and the npm update check all work on it.
 - **0.10.2** — failover no longer stops the task on DSH 0.2.x/0.3.x. After the same-model retries are exhausted the manager selects the next route and, once the failed turn goes idle, sends one automatic `model-manager-failover` continuation message, so the next request runs on the new model without a user "继续". At most 3 automatic continuations per failure episode; a successful response or a fresh human prompt resets the budget, and a manual selection after the failure wins. Also fixes the case where the failed request ran a route outside the role chain (subagent first-step inherited route, mid-turn role change): the continuation targets the role's already-selected next route instead of giving up.
 - **0.10.3** — adds `/reset-dmm`, which resets failover state for only the invoking session; the next request tries its preferred route again. Also updates the packaging compatibility check to the current installed DSH 0.3.0-rc.4 runtime.
+- **0.10.5** — ignores exact duplicate routes when reading each role's chain, preventing a duplicated model entry from trapping failover between identical attempts; failover anchoring now matches `reasoningEffort` as well as provider/model so distinct effort settings stay distinguishable. The settings card now refuses to pick a model a role already uses — each row's picker excludes the other rows' models (the add affordance already did), with fail-closed write guards — so a duplicate cannot be created from the UI either.

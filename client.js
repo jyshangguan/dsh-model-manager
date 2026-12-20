@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
      * test/packaging.test.mjs pins it equal to package.json, so a release that
      * forgets to bump both fails the suite instead of shipping a wrong banner.
      */
-    const VERSION = '0.10.3';
+    const VERSION = '0.10.5';
     /**
      * Registry path of this package. The scoped name is percent-encoded the
      * way npm serves scoped packuments.
@@ -1895,11 +1895,20 @@ window.__ModuleLoader__.load({
             const key = routeKey(route.provider, route.model);
             const known = catalogue().some((group) => group.id === route.provider
               && (group.models ?? []).some((entry) => entry?.id === route.model));
-            const options = modelOptions(new Set());
-            // A configured route the catalog no longer advertises must stay
-            // selectable, or the control would silently show a different value.
-            if (!known) options.push(h('option', { key: 'current', value: key },
-              `${route.provider}/${route.model} (${t('notInCatalog')})`));
+            // A role's chain holds each model once. Offer every catalog model
+            // except the ones the OTHER rows already use, so editing a row can
+            // never introduce a duplicate (the add affordance excludes them too).
+            const others = new Set(models
+              .filter((_, position) => position !== index)
+              .map((entry) => routeKey(entry.provider, entry.model)));
+            const options = modelOptions(others);
+            // The row's own current value must stay selectable even when it is
+            // missing from the catalog options: either the catalog no longer
+            // advertises it, or another row already uses the same model (a
+            // duplicate seeded by an older config or by YAML). Without this the
+            // control would silently show a different value.
+            if (!known || others.has(key)) options.push(h('option', { key: 'current', value: key },
+              known ? `${route.provider}/${route.model}` : `${route.provider}/${route.model} (${t('notInCatalog')})`));
 
             cells.push(h('span', { key: `${key}#i`, style: S.cellIndex }, String(index + 1)));
 
@@ -1912,6 +1921,11 @@ window.__ModuleLoader__.load({
               onChange: (event) => {
                 const next = parseKey(event.target.value);
                 if (next === undefined) return undefined;
+                // Fail closed: refuse a pick another row already uses. The
+                // options exclude it, so this only guards a stale render.
+                const nextKey = routeKey(next.provider, next.model);
+                if (models.some((entry, position) => position !== index
+                  && routeKey(entry.provider, entry.model) === nextKey)) return undefined;
                 const copy = models.slice();
                 copy[index] = {
                   provider: next.provider,
@@ -1935,9 +1949,17 @@ window.__ModuleLoader__.load({
                 'aria-label': `${t(roleKeyFor(role))} ${index + 1} — ${t('effort')}`,
                 onChange: (event) => {
                   const chosen = event.target.value;
+                  const next = { provider: route.provider, model: route.model };
+                  if (chosen !== '') next.reasoningEffort = chosen;
+                  // Fail closed: never persist an exact duplicate of another row
+                  // (same provider/model/effort). Effort variants of one model are
+                  // distinct failover candidates, but two identical selections are
+                  // not — the host would drop the second anyway.
+                  if (models.some((entry, position) => position !== index
+                    && entry.provider === next.provider && entry.model === next.model
+                    && (entry.reasoningEffort ?? undefined) === (next.reasoningEffort ?? undefined))) return undefined;
                   const copy = models.slice();
-                  copy[index] = { provider: route.provider, model: route.model };
-                  if (chosen !== '') copy[index].reasoningEffort = chosen;
+                  copy[index] = next;
                   return saveModels(role, copy);
                 },
               },
@@ -1983,6 +2005,9 @@ window.__ModuleLoader__.load({
             onChange: (event) => {
               const next = parseKey(event.target.value);
               if (next === undefined) return undefined;
+              // Fail closed: the options already exclude used models; this guards
+              // a stale render so the add affordance can never append a duplicate.
+              if (used.has(routeKey(next.provider, next.model))) return undefined;
               return saveModels(role, [...models, { provider: next.provider, model: next.model }]);
             },
           },

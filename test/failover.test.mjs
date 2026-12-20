@@ -128,6 +128,21 @@ console.log('=== A. basic failover chain (pick: first) ===');
   info(`A  failover log lines: ${w.logs.filter((l) => l[0] === 'warn' && String(l[1]).includes('failover')).length}`);
 }
 
+console.log('\n=== A1. duplicate entries cannot trap the failover chain ===');
+{
+  const w = makeWorld();
+  plugin.apply(w.ctx, cfg({ main: { models: [M('A'), M('A'), M('B')] } }));
+  const a = w.addAgent('s-duplicate', M('A'));
+  await w.request(a, M('A'));
+  const decision = await w.requestError(a, 'SERVER');
+  check('A1a a duplicated first route still asks for a retry', decision && decision.kind === 'retry', decision, { kind: 'retry' });
+  check('A1b a failure advances to the next distinct model',
+    routeOf(await w.request(a, M('A'))) === `${PK}/B`, routeOf(a.__header), `${PK}/B`);
+  check('A1c the duplicate is reported rather than silently kept',
+    w.logs.some(([level, line]) => level === 'warn' && String(line).includes('duplicate route')),
+    w.logs, 'duplicate-route warning');
+}
+
 console.log('\n=== A2. /reset-dmm resets only the invoking session ===');
 {
   const w = makeWorld();
