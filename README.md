@@ -2,13 +2,14 @@
 
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
-actually used. Version **0.10.2**.
+actually used. Version **0.10.3**.
 
 ## Highlights
 
 - **Four-role routing.** The delegation label is the contract: a leading `plan:` / `vision:` prefix decides the tier outright; keyword matching is the fallback.
 - **Message-authored `@model` pins.** A direct Chinese/English directive pins a role to a model for the whole session — durable projection, replayed on restart/resume/fork, inherited by children, suppresses failover, never guesses on ambiguity.
 - **One-turn command + sticky modes.** `/readimage` runs one message (with images) on `vision` and expires. `/quicktask` and `/hardtask` are sticky session **modes**: the first message switches every later turn to `execution` / `planning` until turned off — by the **mode chip** that appears beside the plan chip while the mode is on, or `/<name> off`. The mode is durable (survives restart and resume) and `/readimage` still wins its own turn.
+- **Per-session failover reset.** `/reset-dmm` clears the current session's failover cursor and pending recovery state so its next request tries the preferred route again; other sessions and configuration are untouched.
 - **Planning-skill escalation.** Invoking `grilling` / `grill-me` puts the session on `planning` for its life. The bundled `/autoplan` skill plans on the planning tier, then implements on `main` with no approval gate.
 - **Auto-delegation policy.** `off` / `balanced` / `eager` system-prompt section teaching the top-level agent to plan and dispatch subagents.
 - **`model_manager` tool.** Read-only `report` / `routes` / `usage` / `client` / `update`, plus a per-session model-usage panel in the session header.
@@ -31,7 +32,7 @@ git clone https://github.com/jyshangguan/dsh-model-manager.git
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-manager
 ```
 
-GitHub `main` is **0.10.2**; the npm `@latest` release follows on publish (until then it
+GitHub `main` is **0.10.3**; the npm `@latest` release follows on publish (until then it
 serves 0.10.0), so the GitHub form and a working copy give you the current code — no build
 step, and the registry tarball is the same tree that `main` holds. Use the profile your app actually boots:
 `dsh web` / the Web GUI run `web`, the desktop app runs `desktop`. A plugin installed into the
@@ -151,6 +152,8 @@ and both kinds of respected route leave the rotation where it was.
 **Selection strategy** (`pick`) is one top-level value for every role: `first` (default) treats each list as a failover chain; `round-robin` rotates across it. The failover cursor is tracked per **(session, role)**, so one tier's wear never pushes another tier off its first model. Rotation counters are per-role and per-process (reset on restart); routing is per LLM request, so a `round-robin` role can rotate between the steps of one turn.
 
 **Failover** (`agent/request-error`): downstream recovery (same-model retry, compaction, image offload) is asked first and stays authoritative; only when all decline does the manager advance the role's cursor — on provider failures (`SERVER`, `RATE_LIMIT`, `TIMEOUT`, `AUTH`, `QUOTA`, `HTTP_5xx`, …), never on `ABORTED`, `INVALID_REQUEST` or `IMAGE_OFFLOAD_REQUIRED`. At most 3 switches per step and at most 3 automatic continuations per failure episode; under `first` the chain walks to its end and stops (no wrap), `round-robin` wraps; a pinned attempt suppresses failover entirely. On DSH 0.2.x the failed step ends after the selection and the manager bridges the boundary with one automatic continuation turn (source `model-manager-failover`), so the task resumes on the next model without waiting for the user; a successful response or a fresh human prompt resets the continuation budget.
+
+**Reset failover.** The fixed, per-session `/reset-dmm` command takes no arguments. It clears the invoking session's failover position, so that session's next request tries its preferred route again. It does not change configuration.
 
 **DSH 0.2 selection contract.** 0.2 fixes provider/model/reasoningEffort at step preparation and aborts a turn whose `agent/request` proposes another route, so the manager selects with `agent.model.select()` at `agent/inbox/claimed` (before the first step) and corrects later steps at `agent/pre-step`; `agent/request` is observe-only. On 0.1.x (no selection surface) it rewrites the request as before. On 0.2.x a failure advances the cursor, selects the next model for the *next* request, and then sends one automatic continuation message (`model-manager-failover`) from the failed turn's idle boundary — the failing step still ends rather than retrying a known-down model, but the task continues on the next model at once. 0.1.x keeps the same-step retry. `routes` reports the live transport on its `Routing transport:` line.
 
@@ -823,3 +826,4 @@ The `readimage` count (178) is without a DSH install; with one, two extra gramma
 - **0.9.1** — repository landing: commit the 0.8.0–0.9.0 line (the Model check and its 0.8.1 redesign, the delegation policy's execution-tier small units, `/hardtask`) that had lived only in the working tree while npm still served 0.7.2. No code change beyond the version pin and this note — the features are the ones the 0.8.0/0.8.1/0.9.0 entries above describe.
 - **0.10.1** — DSH 0.3 compatibility: `readAllowList` now speaks the 0.3 `subagentModelSelection` API (`allowedRoutes()` — `undefined` means the setting is disabled, a throw is a configuration fault) with the 0.2 `current()` path kept as a fallback, and the supported-DSH peer range widens to `<0.4.0`. The settings card now reads the 0.2.3+ host catalog (`remote.models.catalog()`) instead of the removed `remote.session.modelCatalog()`, so its pickers offer only the user's model library — not every dormant pi-ai provider and its full installed catalog. 0.3.0-rc.3 was verified live before the widening: role routing, the `model_manager` tool, and the npm update check all work on it.
 - **0.10.2** — failover no longer stops the task on DSH 0.2.x/0.3.x. After the same-model retries are exhausted the manager selects the next route and, once the failed turn goes idle, sends one automatic `model-manager-failover` continuation message, so the next request runs on the new model without a user "继续". At most 3 automatic continuations per failure episode; a successful response or a fresh human prompt resets the budget, and a manual selection after the failure wins. Also fixes the case where the failed request ran a route outside the role chain (subagent first-step inherited route, mid-turn role change): the continuation targets the role's already-selected next route instead of giving up.
+- **0.10.3** — adds `/reset-dmm`, which resets failover state for only the invoking session; the next request tries its preferred route again. Also updates the packaging compatibility check to the current installed DSH 0.3.0-rc.4 runtime.

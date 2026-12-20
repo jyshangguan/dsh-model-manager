@@ -28,6 +28,7 @@ function makeWorld() {
   const logs = [];
   const roots = [];
   const children = [];
+  const commands = new Map();
 
   const ctx = {
     logger: () => ({
@@ -46,6 +47,7 @@ function makeWorld() {
       if (name === 'subagents') return { listChildren: async (pid) => children.filter((c) => c.parentId === pid) };
       if (name === 'planMode') return { get: (agent) => ({ active: agent.__plan === true }) };
       if (name === 'tools') return { register() {} };
+      if (name === 'commands') return { register: (definition) => { commands.set(definition.name, definition); return () => commands.delete(definition.name); } };
       if (name === 'systemPrompt') return { section: () => () => {} };
       return undefined;
     },
@@ -96,7 +98,7 @@ function makeWorld() {
     );
   };
 
-  return { ctx, handlers, logs, roots, children, addAgent, request, requestError };
+  return { ctx, handlers, logs, roots, children, commands, addAgent, request, requestError };
 }
 
 const cfg = (roles, extra = {}) => ({
@@ -124,6 +126,30 @@ console.log('=== A. basic failover chain (pick: first) ===');
   check('A5 the end of the chain is terminal (no wrap, no retry)', d3 === undefined, d3, undefined);
   check('A6 the route stays on the last model', routeOf(await w.request(a, M('A'))) === `${PK}/C`, routeOf(a.__header), `${PK}/C`);
   info(`A  failover log lines: ${w.logs.filter((l) => l[0] === 'warn' && String(l[1]).includes('failover')).length}`);
+}
+
+console.log('\n=== A2. /reset-dmm resets only the invoking session ===');
+{
+  const w = makeWorld();
+  plugin.apply(w.ctx, cfg({
+    main: { models: [M('A'), M('B')] },
+    planning: { models: [M('P1'), M('P2')] },
+  }));
+  const reset = w.commands.get('reset-dmm');
+  check('A2a the fixed command is registered', typeof reset?.handler === 'function', [...w.commands.keys()], ['reset-dmm']);
+  const a = w.addAgent('s-reset-a', M('A'));
+  const b = w.addAgent('s-reset-b', M('A'));
+  await w.request(a, M('A'));
+  await w.requestError(a, 'SERVER');
+  await w.request(b, M('A'));
+  await w.requestError(b, 'SERVER');
+  check('A2b session A advanced', routeOf(await w.request(a, M('A'))) === `${PK}/B`, routeOf(a.__header), `${PK}/B`);
+  check('A2c session B advanced', routeOf(await w.request(b, M('A'))) === `${PK}/B`, routeOf(b.__header), `${PK}/B`);
+  const result = reset.handler({ agent: a, rawInput: '' });
+  check('A2d reset succeeds without changing the current route', result?.kind === 'success' && routeOf(a.__header) === `${PK}/B`,
+    { result, route: routeOf(a.__header) }, { result: 'success', route: `${PK}/B` });
+  check('A2e session A returns to its preferred model', routeOf(await w.request(a, M('A'))) === `${PK}/A`, routeOf(a.__header), `${PK}/A`);
+  check('A2f session B remains advanced', routeOf(await w.request(b, M('A'))) === `${PK}/B`, routeOf(b.__header), `${PK}/B`);
 }
 
 console.log('\n=== B. never fail over on a cancellation or a request-content error ===');
