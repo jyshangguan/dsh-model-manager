@@ -1,5 +1,9 @@
 # @darkbear9494/dsh-model-manager
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
+This project is licensed under [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+
 A host-half plugin for DeepSeek Harness that assigns models to four roles — `main`, `planning`,
 `execution`, `vision` — routes delegated work by role, and reports which model every subagent
 actually used. Version **0.10.5**.
